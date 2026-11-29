@@ -619,20 +619,14 @@ public final class SnapshotClient {
       throw new BridgeFailure("INVALID_STATE", "interactingIndex", "Invalid encoded actor index");
     if (encoded < 65536) {
       NPC target = npcIdentities.get(encoded);
-      if (target == null)
-        throw new BridgeFailure(
-            "MISSING_STATE",
-            "interactingIndex",
-            "Snapshot requires NPC interaction target " + encoded);
-      return target;
+      return target != null ? target : previousNpcs.get(encoded);
     }
     int index = encoded - 65536;
     JsonObject local = required("localPlayer").getAsJsonObject();
     if (local.has("index") && local.get("index").getAsInt() == index) return player;
-    throw new BridgeFailure(
-        "MISSING_STATE",
-        "interactingIndex",
-        "Snapshot requires player interaction target " + index);
+    // Snapshots only carry the local player; interactions with other players (or bots) resolve to
+    // null, matching RuneLite's @Nullable Actor#getInteracting when the target actor is absent.
+    return null;
   }
 
   WorldPoint wp(JsonObject d) {

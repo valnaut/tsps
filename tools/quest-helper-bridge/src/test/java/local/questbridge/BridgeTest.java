@@ -173,4 +173,48 @@ class BridgeTest {
       assertEquals(4, counter.count);
     }
   }
+
+  @Test
+  void interactionsWithOtherPlayersOrAbsentNpcsStayActive() {
+    try (var engine = new BridgeEngine()) {
+      var req = request("other-player-interaction", 1, "cooks_assistant");
+      var state = req.getAsJsonObject("snapshot");
+      state.getAsJsonObject("localPlayer").addProperty("index", 1);
+      state.getAsJsonObject("localPlayer").addProperty("interactingIndex", -1);
+      JsonObject npc =
+          JsonParser.parseString(
+                  "{\"id\":2813,\"index\":7,\"name\":\"Shopkeeper\",\"x\":3212,\"y\":3246,\"plane\":0,\"interactingIndex\":65544}")
+              .getAsJsonObject();
+      state.getAsJsonArray("npcs").add(npc);
+      JsonObject npcInteracting = new JsonObject();
+      npcInteracting.addProperty("type", "interactingChanged");
+      npcInteracting.add("npc", npc);
+      JsonArray events = new JsonArray();
+      events.add(npcInteracting);
+      req.add("events", events);
+
+      var result = engine.evaluate(req);
+      assertEquals("active", result.get("status").getAsString(), result.toString());
+      assertNull(engine.sessions.get("other-player-interaction").snapshot.interactionTarget(65544));
+      assertNull(engine.sessions.get("other-player-interaction").snapshot.interactionTarget(9999));
+
+      // Local player targeting another player (index 8 -> 65544) or an absent NPC (9999)
+      var next = state.deepCopy();
+      next.addProperty("tick", 2);
+      next.getAsJsonObject("localPlayer").addProperty("interactingIndex", 65544);
+      req.addProperty("sequence", 2);
+      req.add("snapshot", next);
+      req.add("events", new JsonArray());
+      result = engine.evaluate(req);
+      assertEquals("active", result.get("status").getAsString(), result.toString());
+
+      var nextNpc = next.deepCopy();
+      nextNpc.addProperty("tick", 3);
+      nextNpc.getAsJsonObject("localPlayer").addProperty("interactingIndex", 9999);
+      req.addProperty("sequence", 3);
+      req.add("snapshot", nextNpc);
+      result = engine.evaluate(req);
+      assertEquals("active", result.get("status").getAsString(), result.toString());
+    }
+  }
 }
