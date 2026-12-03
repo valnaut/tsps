@@ -2208,6 +2208,20 @@ test("a floor stack with ageing paused neither ages nor despawns", () => {
   assert.equal(stack.getTick(), 10);
 });
 
+test("agility:lap carries the lap's length in ticks, from its first obstacle (the league's timed laps)", (t) => {
+  const draynor = COURSES.find((course) => course.key === "draynor");
+  const player = createPlayer(3103, 3279, 0);
+  // The clock moves a tick (600 ms) each time it is read: the lap, started at its first obstacle, is a few ticks long.
+  let now = Date.UTC(2025, 0, 1);
+  t.mock.method(Date, "now", () => (now += 600));
+  hooks.events.length = 0;
+  runLap(draynor, player);
+  const lap = hooks.events.filter(({ name }) => name === "agility:lap").at(-1).payload;
+  assert.equal(lap.course, "draynor");
+  assert.equal(typeof lap.ticks, "number", "the lap's start was seen");
+  assert.ok(lap.ticks > 0, `${lap.ticks}`);
+});
+
 test("Grace's Toggle Counter hides the lap count message, and laps still count", () => {
   const draynor = COURSES.find((course) => course.key === "draynor");
   const player = createPlayer(3103, 3279, 0);
@@ -2544,6 +2558,21 @@ function timeline(player, objectId, objectTile) {
 function ticksWith(ticks, test) {
   return ticks.map((entry, index) => (test(entry) ? index : null)).filter((index) => index != null);
 }
+
+test("Troll Country rocks match captured message and animation timing (rsprox 3, local 1001676/1001997)", () => {
+  const { Equipment } = PluginManager.getCoreApi();
+  const RESET = require("../dist/game/model/Animation").Animation.DEFAULT_RESET_ANIMATION.getId();
+  const worn = new Array(14).fill(null);
+  worn[Equipment.FEET_SLOT] = { getId: () => 3105, getDefinition: () => ({ getName: () => "Climbing boots" }) };
+  const player = createPlayer(2911, 3687, 0, 99, { worn });
+  const ticks = timeline(player, 3748, [2910, 3686, 0]);
+
+  assert.deepEqual(ticks[0].messages, ["You climb onto the rock...", "...and step down the other side."]);
+  assert.deepEqual(ticksWith(ticks, (entry) => entry.animations.includes(839)), [0], "the captured sequence starts on the click tick");
+  assert.deepEqual(ticksWith(ticks, (entry) => entry.animations.includes(RESET)), [3], "the delayed sequence is reset after the captured move");
+  assert.deepEqual(ticksWith(ticks, (entry) => entry.moved), [0], "the captured teleport lands on the click tick");
+  assert.deepEqual(tileOf(player), [2909, 3686, 0]);
+});
 
 test("Coal Trucks log: captured feedback and five-tick crossing in both directions", () => {
   for (const [start, end] of [[[2598, 3477, 0], [2603, 3477, 0]], [[2603, 3477, 0], [2598, 3477, 0]]]) {
