@@ -237,6 +237,7 @@ Stacks fall by 2 every 5 ticks (Wiki), and relighting both braziers clears them.
 | 8, then every 8 | Ice floor waves: map animations `vfx_djinn_ice_floor_spawn_01`, then `_idle_01` (delay 30) and `_attack_01` (delay 90), on 27-132 tiles in crosses around the blocks. Area sounds 8925 and 8909 (delay 70) at each block. A shard hit does light damage, on wave+3, judged after wave+2's movement: captured players step off on wave+2 unharmed, and the one captured hit lands on wave+3. | capture; Wiki |
 | - | The block's bar is headbar 22, 160 wide, empty after the last punch; the cracked block stays. | capture |
 | - | Punching the target block (unarmed, animation 422) does 8 per hit (9 at rev 226, hitsplat 43) off `ad_hp` (sound 8919). At 0: `icicle_state` set to that block, `wearprevent` 0, "You retrieve your weapon from within the cracked ice.", the weapon category comes back, the block cracks (11032), sounds 8921 and 3284. Clicking again: "You've already retrieved your weapon!" | capture |
+| - | A player who walks in partway through gets a smaller block: rsprox 1104 enters at tick 21 (the weapon freezes at 22) and gets `ad_hp` 48, six punches. Ours scales the 72 to the time left between the freeze (4) and the burst (51), rounded up to whole punches; one capture, so the exact formula is a fit. In after the burst, nothing freezes. | capture 1104; Wiki (specials scale to the time left on entry) |
 | 9-51 | The Moon loses about 7-8 hitpoints every 8 ticks while away. | capture |
 | 51 | All blocks explode (11035, sound 8924) and are removed a tick later. The circle returns at glyph 5. | capture |
 | 55 | The Moon comes back (`jump=true`, 11011). Focus 4, then 5. | capture |
@@ -489,6 +490,42 @@ the player is put in the arena. `Arena.MoonsOfPeril.js` offers the way in as
 `moons-of-peril:before-enter`. Ours: Zuma takes no hitsplat; world clicks, movement keys and Esc are
 not taken while it plays (no capture closes it). Leaving mid-scene (a logout) keeps
 stage 28, so it plays again.
+
+## Perilous Moons: the story scenes (#5161)
+
+From capture 1693 and the Wiki, in `PerilousMoons.Quest.js`:
+
+- **The gate:** a builder (12871, Talk-to) stands at (1435, 3121) facing north, and the two gate
+  guards (13054) face south. Builder lines use the heads 12872 and 12873 and the guard's lines 13054. During
+  Attala's "No! We've more than enough humans" a messenger guard (12880) comes out of the gate to
+  (1435, 3125), and goes back and is removed after "Get back to your post!". Zuma leaving is a fade
+  (out, controls off, stage 5 on the third tick, back in on the fourth).
+- **Passing the gate and Cam Torum:** a 50-cycle fade, the player moved on the third tick. The first
+  arrival sets stage 6. A plank carrier (12874) walks the main street, and each new street zone
+  (`9826`, one bit per zone; count in `9827`, up to 4) has the nearest citizen or guard jeer at the
+  player three ticks later. Ours uses the Wiki-sourced street NPCs, not the capture's.
+- **Neypotzli:** the entrance fades (stage 8 on the second tick); tunnels and cavern doors use a
+  15-cycle fade with "You follow a long and winding tunnel before emerging on the other side." Builders (12876 at the gate, 12877 in
+  Neypotzli) answer Talk-to by stage. At the murals Attala walks to Zuma at (1446, 9631) over
+  13 ticks, and varbit 9823 counts the murals (1, then 2).
+- **The forge:** the blacksmith scene plays in the player's own copy of the forge with NPC 12882
+  (forge animation 899 and sound 2725, anvil animation 8894, sparks 199), then puts the player back
+  at (1448, 9582, 1).
+- **The ritual:** each item placed is animation 827 with sound 2739 and an item box; the paste starts
+  the ritual (stage 27): the monolith (51379) animates 11052 then 11053, with a camera shake and
+  sound 1678.
+- **The Moons:** a kill plays no conversation; two ticks later "Eyatlalli's voice echoes through the
+  surrounding earth." as a game message and Eyatlalli's overhead line for that Moon (another once
+  all three are dead). The words are the Wiki transcript's; rec 1693 ends the message "..."
+  instead. The stage stays 29 after the last kill, and the journal moves on to the trio then. The first of the trio's last lines after the kills sets 30; once Jessamine's and Zuma's have both
+  been heard it is 31.
+  Completion fades out and in before the scroll.
+
+- **Zuma:** the quest's Zumas (13363 at the gate, 13364 in the city, 13365 in Neypotzli) show as
+  12860, which the generated dialogue index does not list, so by name they got his own page (his
+  post-quest talk). His Talk-to now plays the quest's variant for the stage.
+
+Not done: the Neypotzli HUD (interface 869) and the glyph action.
 
 ## Open questions
 

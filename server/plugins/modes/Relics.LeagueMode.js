@@ -23,6 +23,9 @@ module.exports = {
     require("./leaguerelics/UndyingRetribution.LeagueRelics")(api);
     require("./leaguerelics/ArchersEmbrace.LeagueRelics")(api);
     require("./leaguerelics/BrawlersResolve.LeagueRelics")(api);
+    require("./leaguerelics/Trailblazer2020.LeagueRelics")(api);
+    require("./leaguerelics/TreasureSeeker2020.LeagueRelics")(api);
+    require("./leaguerelics/Trailblazer2020Tier6.LeagueRelics")(api);
     require("./leaguerelics/SoulStealer.LeagueRelics")(api);
     require("./leaguerelics/WeaponMaster.LeagueRelics")(api);
     require("./leaguerelics/Executioner.LeagueRelics")(api);
@@ -56,11 +59,13 @@ module.exports = {
     require("./leaguerelics/BankersNote.LeagueRelics")(api);
     require("./leaguerelics/ClueCompass.LeagueRelics")(api);
     require("./leaguerelics/TotalRecall.LeagueRelics")(api);
+    require("./leaguerelics/CrystalOfMemories.LeagueRelics")(api);
     require("./leaguerelics/Grimoire.LeagueRelics")(api);
     require("./leaguerelics/BankHeist.LeagueRelics")(api);
     require("./leaguerelics/ArcaneGrimoire.LeagueRelics")(api);
     require("./leaguerelics/BarbarianGathering.LeagueRelics")(api);
     require("./leaguerelics/Abundance.LeagueRelics")(api);
+    require("./leaguerelics/SkillingProdigy.LeagueRelics")(api);
     require("./leaguerelics/ConnivingClues.LeagueRelics")(api);
     require("./leaguerelics/NaturesAccord.LeagueRelics")(api);
     require("./leaguerelics/Larcenist.LeagueRelics")(api);

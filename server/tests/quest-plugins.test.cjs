@@ -15135,6 +15135,9 @@ function questScene(name) {
 test('manor front doors close after entry and the back door crosses both ways', () => {
   const { api, handlers, player, tile, messages } = questScene('ErnestTheChicken');
   const { ObjectIdentifiers: O, GameObject } = api.core;
+  const front = [];
+  const emit = api.emitCustomEvent;
+  api.emitCustomEvent = (name, payload) => (name === 'draynor-manor:front-door' ? front.push(payload) : emit?.call(api, name, payload));
   const open = (id, x, y, face, from) => {
     player.moveTo(from);
     const object = new GameObject(id, tile(x, y), 0, face);
@@ -15150,13 +15153,17 @@ test('manor front doors close after entry and the back door crosses both ways', 
     return [player.getLocation().getX(), player.getLocation().getY()];
   };
   for (const [id, x] of [[O.LARGE_DOOR_5, 3108], [O.LARGE_DOOR_6, 3109]]) {
+    const before = front.length;
     assert.deepEqual(open(id, x, 3353, 1, tile(x, 3353)), [x, 3354]);
     assert.match(messages.at(-1), /slam shut/);
+    assert.equal(front.length, before + 1, "a league's Enter Draynor Manor: the front door crossed from the south");
     assert.deepEqual(open(id, x, 3353, 1, tile(x, 3354)), [x, 3354]);
     assert.match(messages.at(-1), /another way out/);
+    assert.equal(front.length, before + 1, "the doors that will not open award nothing");
   }
   assert.deepEqual(open(O.DOOR_15, 3123, 3361, 3, tile(3123, 3360)), [3123, 3362]);
   assert.deepEqual(open(O.DOOR_15, 3123, 3361, 3, tile(3123, 3361)), [3123, 3360]);
+  assert.equal(front.length, 2, "the back door is not the front door");
 });
 
 test('fortress sturdy doors and secret walls can be crossed and recrossed from their own tile', (t) => {
@@ -17663,6 +17670,31 @@ test('Dragon Slayer II assault dragons retain ordinary NPC combat while Galvek s
     area.process(player);
     assert.equal(area.galvekTick, 1, 'Galvek begins processing after the player reaches his deck');
     assert.equal(area.galvekPhase, 0, 'the fire phase starts only inside the arena');
+
+    // The Pool of Dreams rematch: only after the quest, one safe fight, its own event.
+    Object.assign(player, { getHitpoints: () => 10, getIndex: () => 1, getArea() { return this.fakeArea ?? null; }, setArea(a) { this.fakeArea = a; }, isNpc: () => false, isPlayer: () => true, getAsPlayer() { return this; }, getPacketSender: player.getPacketSender });
+    const heard = [];
+    api.emitCustomEvent = (name) => heard.push(name);
+    const pool = () => register._test.reminisce({ player, objectId: 31825, option: 'Reminisce', handled: false });
+    const before = created.length;
+    pool();
+    assert.equal(created.length, before, 'not before the quest is done');
+    attrs.set('quest.dragon_slayer_ii.stage', 14);
+    pool();
+    assert.deepEqual([playerLocation.getX(), playerLocation.getY(), playerLocation.getZ()], [1633, 5734, 2]);
+    const drop = { player, shouldDrop: true };
+    register._test.keepRematchItems(drop);
+    assert.equal(drop.shouldDrop, false, 'a rematch death keeps every item');
+    const death = { player, handled: false };
+    register._test.onPlayerDeath(death);
+    assert.equal(death.handled, true, 'a safe death');
+    const after = { player, shouldDrop: true };
+    register._test.keepRematchItems(after);
+    assert.equal(after.shouldDrop, true, 'an ordinary death once the rematch is over');
+    pool();
+    register._test.handleNpcDeath({ killer: player, npc: created.at(-1) });
+    assert.ok(heard.includes('dragon-slayer-ii:galvek-defeated-again'));
+    assert.deepEqual([playerLocation.getX(), playerLocation.getY()], [2466, 2845]);
   } finally {
     area.destroy();
   }
@@ -18867,9 +18899,12 @@ test('Elite Kinshra protection follows attack style and wears down on unblocked 
 
 test('Night at the Theatre obtains and hands in the head once, and scopes shared dialogue conditions', () => {
   const objects = new Map(), customs = new Map();
-  let conditions, route, strangerTalk, dialogueStarted = false;
+  let conditions, route, strangerTalk, dialogueStarted = false, playScripted = true;
   const { api: base } = mockApi();
-  const core = { ...base.core, PrivateArea: class { enter(p) { p.area = this; } add() {} }, ObjectManager: { register() {} }, NpcDefinition: { forId: (id) => ({ getName: () => id === 10875 ? 'Mysterious Stranger' : 'Man' }) } };
+  // Timers run at once; the stepping-stone hops land the stand-in player on their tile.
+  const core = { ...base.core, PrivateArea: class { enter(p) { p.area = this; } add() {} }, ObjectManager: { register() {} }, NpcDefinition: { forId: (id) => ({ getName: () => id === 10875 ? 'Mysterious Stranger' : 'Man' }) },
+    TaskManager: { submit: (task) => task.run?.() }, CountdownTask: class { constructor(_p, _d, run) { this.run = run; } },
+    ForceMovementTask: class { constructor(p, _t, movement) { this.run = () => p.moveTo?.(movement.getStart().transform(movement.getEnd().getX(), movement.getEnd().getY(), 0)); } } };
   const api = new Proxy(base, { get(target, prop) {
     if (prop === 'core') return core;
     if (prop === 'onObjectInteraction') return (name, actions) => objects.set(name, actions);
@@ -18896,7 +18931,12 @@ test('Night at the Theatre obtains and hands in the head once, and scopes shared
     getAttribute: (key) => attributes.get(key), setAttribute: (key, value) => attributes.set(key, value),
     getInventory: () => inventory, getPacketSender: () => sender, sendMessage: (text) => messages.push(text),
     getLocation: () => new core.Location(3673, 3223, 0),
-    getDialogueManager: () => ({ reset() {}, startDialogues() { dialogueStarted = true; } }),
+    getDialogueManager: () => ({ reset() {}, startDialogues(builder) {
+      dialogueStarted = true;
+      // The coffin's scripted steps (the head removal) run as the chain reaches them.
+      if (playScripted) [...(builder?.getDialogues?.().values() ?? [])].forEach(entry => { if (entry instanceof core.ActionDialogue) entry.send(player); });
+    } }),
+    getMovementQueue: () => ({ reset() { return this; }, setBlockMovement() {} }),
   };
   customs.get('npc-dialogue:hook')({ player, hook: 'quest:a-night-at-the-theatre:start' });
   assert.equal(quest.getStage(player), 10);
@@ -18910,6 +18950,7 @@ test('Night at the Theatre obtains and hands in the head once, and scopes shared
   free = 1;
   search({ player, objectId: 30243 });
   search({ player, objectId: 30243 });
+  playScripted = false;
   assert.equal(inventory.getAmount(core.ItemIdentifiers.RANIS_HEAD), 1);
   const handIn = { player, npcId: 10875, stepId: 'T6VA-h' };
   customs.get('npc-dialogue:action')(handIn);
