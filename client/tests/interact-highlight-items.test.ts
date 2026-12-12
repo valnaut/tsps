@@ -60,6 +60,26 @@ assert.deepEqual(requestedModels.at(-1), [LOGS, 1]);
 assert.deepEqual(points[0], [(3222 * 128 + 64) / 128, 0, (3218 * 128 + 64) / 128]);
 assert.deepEqual(points[1], [(3222 * 128 + 64 + 10) / 128, -20 / 128, (3218 * 128 + 64) / 128]);
 
+// An item resting on a table (objSurfaceHeight > 0) lifts its outline to the tabletop,
+// matching GroundItemMeshBuilder / SceneBuffer's 8-unit height quantization.
+const tableMap = {
+    mapX: 50,
+    mapY: 50,
+    getRenderBaseTileX: () => 3200,
+    getRenderBaseTileY: () => 3200,
+    getTileRenderFlag: () => 0,
+    getObjSurfaceHeight: (level: number, lx: number, ly: number) =>
+        level === 0 && lx === 22 && ly === 18 ? 120 : 0,
+};
+const tableHost = {
+    ...host,
+    getPreferredMapForWorldTile: () => tableMap,
+    mapManager: { getMapForWorldTile: () => tableMap },
+} as any;
+const tablePoints = buildItemModelHighlightTriangles(tableHost, target!)!;
+assert.deepEqual(tablePoints[0], [(3222 * 128 + 64) / 128, -120 / 128, (3218 * 128 + 64) / 128]);
+assert.deepEqual(tablePoints[1], [(3222 * 128 + 64 + 10) / 128, (-120 - 20) / 128, (3218 * 128 + 64) / 128]);
+
 // The interact highlight clears once the logs are gone.
 assert.equal(isItemHighlightTargetStillPresent(host, target!), true);
 stacks = stacks.filter((s) => s.itemId !== LOGS);
