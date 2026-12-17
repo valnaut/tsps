@@ -386,7 +386,6 @@ export function requestMobileLoginKeyboard(host: WebGLOsrsRendererHost, field: 0
             !host.isMobileLoginKeyboardOpen()
         ) {
             host.allowMobileLoginInputBlur = true;
-            host.preserveMobileLoginInputModeOnBlur = true;
             input.blur();
         }
         host.syncMobileLoginInput(true);
@@ -494,9 +493,10 @@ export function syncMobileLoginInput(host: WebGLOsrsRendererHost, focus: boolean
 
         if (!host.shouldUseMobileLoginInput()) {
             const input = host.mobileLoginInput;
+            // Don't keep a typed password in the hidden field once it is out of use.
+            if (input?.value) input.value = "";
             if (input && document.activeElement === input) {
                 host.allowMobileLoginInputBlur = true;
-                host.preserveMobileLoginInputModeOnBlur = false;
                 input.blur();
             }
             return;

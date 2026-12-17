@@ -1,7 +1,14 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Requirements, type PlayerSnapshot, type RoutingSettings } from "../game/plugins/shortestpath/requirement/Requirements";
+import {
+    Requirements,
+    teleportationItemIncludesBank,
+    teleportationItemVerdict,
+    type PlayerSnapshot,
+    type RoutingSettings,
+} from "../game/plugins/shortestpath/requirement/Requirements";
+import { ShortestPathConfig, TELEPORTATION_ITEM, TILE_STYLE } from "../game/plugins/shortestpath/ShortestPathConfig";
 import { loadTransports } from "../game/plugins/shortestpath/resources";
 import {
     addTransportsFromContents,
@@ -24,6 +31,7 @@ const variations = parseItemVariations(readFileSync("public/shortestpath/item-va
 // Git blob ids from `git ls-tree 0effba9d src/main/resources`; re-sync the files and this list together.
 {
     const upstream: Record<string, string> = {
+        "respawn-signals.tsv": "258576d984b8dd26fc64e3222bb9b2759648eaaf",
         "item-variations.tsv": "a686288b9f7601938c52c733adc87ecc0e109c6a",
         "transports/agility_shortcuts.tsv": "2c81b866b9da70018817e5f8afdae6d8c7013788",
         "transports/boats.tsv": "33fa652b1bdb654c7fc629472b83b796cfbd2302",
@@ -131,7 +139,7 @@ async function main(): Promise<void> {
     };
     const settings: { -readonly [K in keyof RoutingSettings]: RoutingSettings[K] } = {
         enabled: () => true, cost: (key) => (key === "costTeleportationSpells" ? 7 : 0), teleportationItem: "INVENTORY_NON_CONSUMABLE",
-        currencyThreshold: 100000, respawnPrifddinas: false, declaredUnlocks: new Set(),
+        currencyThreshold: 100000, respawnPoint: "Lumbridge", declaredUnlocks: new Set(),
     };
     const check = (t: Transport) => new Requirements(player, settings).check(t);
 
@@ -177,7 +185,7 @@ async function main(): Promise<void> {
     settings.teleportationItem = "INVENTORY";
     assert.equal(check(ectophial!), "ITEM_REQUIREMENT", "but not with Inventory");
 
-    // Teleport tablets: their own file upstream since v1.23.1; they follow the item modes and are used up.
+    // Teleport tablets: their own file upstream since v1.23.1; gated by useTeleportationTablets AND item mode.
     const tablet = find("Varrock tablet", TransportType.TELEPORTATION_TABLET);
     assert.ok(tablet.isConsumable, "a tablet is used up");
     assert.ok(!all.some((t) => t.type === TransportType.TELEPORTATION_ITEM && t.displayInfo === "Varrock tablet"), "and is no longer an item row");
@@ -186,10 +194,56 @@ async function main(): Promise<void> {
     settings.cost = (key) => (key === "costConsumableTeleportationItems" ? 9 : 0);
     assert.equal(new Requirements(player, settings).additionalCost(tablet), 9, "priced as a consumable item");
     settings.cost = (key) => (key === "costTeleportationSpells" ? 7 : 0);
+    settings.enabled = (key) => key !== "useTeleportationTablets";
+    assert.equal(check(tablet), "TYPE_DISABLED", "useTeleportationTablets=false gates tablets");
+    player.carried = new Map([[itemId, 1], [8007, 1]]);
+    assert.equal(check(ectophial!), null, "useTeleportationTablets=false leaves teleportation items enabled");
+    settings.enabled = (key) => key !== "teleportationItemsEnabled";
+    assert.equal(check(ectophial!), "TYPE_DISABLED", "teleportationItemsEnabled=false gates teleportation items");
+    assert.equal(check(tablet), null, "teleportationItemsEnabled=false leaves tablets enabled");
+    settings.enabled = (key) => key !== "teleportationItemsEnabled" && key !== "useTeleportationTablets";
+    assert.equal(check(ectophial!), "TYPE_DISABLED", "both switches off disable items");
+    assert.equal(check(tablet), "TYPE_DISABLED", "both switches off disable tablets");
+    settings.enabled = () => true;
     settings.teleportationItem = "INVENTORY_NON_CONSUMABLE";
     assert.equal(check(tablet), "TELEPORT_MODE", "(perm) drops tablets");
     settings.teleportationItem = "NONE";
     assert.equal(check(tablet), "TYPE_DISABLED", "None drops tablets");
+
+    // Inventory (all) and Bank (perm): carried consumables allowed, banked consumables rejected, banked permanent allowed.
+    {
+        assert.equal(teleportationItemIncludesBank("INVENTORY_ALL_AND_BANK_NON_CONSUMABLE"), true);
+        assert.equal(teleportationItemVerdict("INVENTORY_ALL_AND_BANK_NON_CONSUMABLE", true), "EVALUATE_CARRIED_ITEMS");
+        assert.equal(teleportationItemVerdict("INVENTORY_ALL_AND_BANK_NON_CONSUMABLE", false), "EVALUATE_ITEMS");
+        settings.teleportationItem = "INVENTORY_ALL_AND_BANK_NON_CONSUMABLE";
+        const consumableId = consumable.itemRequirements!.requirements[0].branches[0].itemIds![0];
+        player.carried = new Map([[consumableId, 1], [8007, 1]]);
+        player.bank = new Map([[itemId, 1]]);
+        assert.equal(check(consumable), null, "consumable item in inventory is allowed");
+        assert.equal(check(tablet), null, "consumable tablet in inventory is allowed");
+        assert.equal(check(ectophial!), null, "non-consumable item in bank is allowed");
+        player.carried = new Map();
+        player.bank = new Map([[consumableId, 1], [8007, 1], [itemId, 1]]);
+        assert.equal(check(consumable), "ITEM_REQUIREMENT", "consumable item in bank-only is rejected");
+        assert.equal(check(tablet), "ITEM_REQUIREMENT", "consumable tablet in bank-only is rejected");
+        assert.equal(check(ectophial!), null, "non-consumable item in bank-only is still allowed");
+        player.bank = null;
+    }
+
+    // Config parity checks for v1.23.1 enums and keys.
+    {
+        assert.equal(TELEPORTATION_ITEM["Inventory (all) and Bank (perm)"], "INVENTORY_ALL_AND_BANK_NON_CONSUMABLE");
+        assert.deepEqual(Object.values(TILE_STYLE), ["TILES", "LINES", "ARROW_LINE", "TURN_MARKERS", "TRACER", "SPRITE_MARKERS"]);
+        assert.equal(ShortestPathConfig.items.teleportationItemsEnabled.default, true);
+        assert.equal(ShortestPathConfig.items.useTeleportationTablets.default, true);
+        assert.equal(ShortestPathConfig.items.showTeleportPulse.default, false);
+        assert.equal(ShortestPathConfig.items.highlightSpellbookSpells.default, true);
+        assert.equal(ShortestPathConfig.items.highlightInventoryItems.default, true);
+        assert.equal(ShortestPathConfig.items.highlightBankPickupItems.default, true);
+        assert.equal(ShortestPathConfig.items.colourTeleportPulse.default, 0xffffaa00);
+        assert.equal(ShortestPathConfig.items.colourBankPickupHighlight.default, 0xff00ffff);
+    }
+
     settings.teleportationItem = "INVENTORY";
     player.carried = new Map();
 
@@ -210,6 +264,25 @@ async function main(): Promise<void> {
     const toVillage = all.find((t) => t.type === TransportType.SPIRIT_TREE && t.displayInfo?.endsWith("Tree Gnome Village")
         && t.skillLevels.every((l) => l === 0) && t.varRequirements.length === 0)!;
     assert.equal(check(toVillage), null, "the gnome trees still work");
+
+    // Respawn rows land at the respawn point in config: Lumbridge, Prifddinas and Ferox Enclave all
+    // read 0 on the respawn varbits, so only the row ending with the chosen point is usable.
+    {
+        const respawnRows = all.filter((t) => t.displayInfo?.startsWith("Respawn Teleport: ") || t.displayInfo?.startsWith("Ring of returning: "));
+        assert.equal(respawnRows.length, 16, "8 Respawn Teleport and 8 Ring of returning rows");
+        player.varbit = (id) => (id === 4070 ? 3 : 0); // Lunar
+        player.carried = new Map([[563, 1], [566, 1], [21129, 1]]); // law and soul runes, Ring of returning
+        player.questState = () => "FINISHED";
+        levels[6] = 99;
+        const usable = (point: string) => {
+            settings.respawnPoint = point;
+            return respawnRows.filter((t) => check(t) === null).map((t) => t.displayInfo).sort();
+        };
+        assert.deepEqual(usable("Lumbridge"), ["Respawn Teleport: Lumbridge", "Ring of returning: Lumbridge"]);
+        assert.deepEqual(usable("Ferox Enclave"), ["Respawn Teleport: Ferox Enclave", "Ring of returning: Ferox Enclave"]);
+        settings.respawnPoint = "Lumbridge";
+        assert.equal(check(find("Respawn Teleport: Falador")), "RESPAWN_DECLARED");
+    }
 
     console.log("shortest-path-transports: ok");
 }

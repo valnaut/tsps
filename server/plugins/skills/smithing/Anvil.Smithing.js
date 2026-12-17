@@ -21,9 +21,16 @@ const Sessions = require("./Sessions.Smithing");
 const Godswords = require("./Godswords.Smithing");
 const DragonShields = require("./DragonShields.Smithing");
 const Common = require("./Common.Smithing");
+const { actionExperience } = require("../SkillActions");
 const { hasHammer, messageBox, spam, varbit, varp, hammering, smithsUniformChance } = Common;
 
 const MAIN_MODAL = "toplevel_osrs_stretch:mainmodal";
+/**
+ * Opening 312 (script 415) sets varc 989, which keeps typing from chat and the searches while a
+ * main modal is open (script 1701). Only this script clears it, and live sends it straight after
+ * closing the interface (rsprox 100 t15227, 100725 t22507).
+ */
+const RESTORE_TYPING_SCRIPT = 6123;
 const SMITHING_INTERVAL_TICKS = 5;
 const UNIFORM_INTERVAL_TICKS = 4;
 const FIRST_DELAY_TICKS = 3;
@@ -136,7 +143,8 @@ function smithOnce(player, product, provenance, more) {
   inventory.addItem(new Core.Item(product.itemId, product.amount));
   // The replay is the next item's hammering: none after the last (recs 1098, 1102, 3461).
   if (more) player.performAnimation(hammering(ITEM_ANIMATION_DELAY));
-  player.getSkillManager().addExperiences(Core.Skill.SMITHING, product.xp);
+  const xp = actionExperience(Core.api, player, "SMITHING", product.itemId, product.xp);
+  player.getSkillManager().addExperiences(Core.Skill.SMITHING, xp);
   spam(player, `You hammer the ${product.metal} and make ${product.phrase}.`);
   const action = {
     inputItemIds: [product.barId],
@@ -237,7 +245,22 @@ function closeInterface(player) {
   OPEN_STATIONS.delete(player);
   if (!player?.isRegistered?.() || player.getInterfaceId() !== Data.smithingInterface()) return;
   player.setInterfaceId(-1);
-  player.getPacketSender().closeSubInterface(mainModal());
+  player.getPacketSender().closeSubInterface(mainModal()).sendClientScript(RESTORE_TYPING_SCRIPT);
+}
+
+/** "interface:closed": the X, Esc or another action closed it, not closeInterface. */
+function interfaceClosed({ player, interfaceId }) {
+  if (interfaceId !== Data.smithingInterface()) return;
+  OPEN_MENUS.delete(player);
+  OPEN_STATIONS.delete(player);
+  player.getPacketSender().sendClientScript(RESTORE_TYPING_SCRIPT);
+}
+
+/** "interface:opened": another interface was mounted over it without closing it. */
+function interfaceOpened({ player, groupId, targetUid }) {
+  if (targetUid !== mainModal() || groupId === Data.smithingInterface() || !OPEN_MENUS.delete(player)) return;
+  OPEN_STATIONS.delete(player);
+  player.getPacketSender().sendClientScript(RESTORE_TYPING_SCRIPT);
 }
 
 /** Closes the interface of a player who walked off, died or logged out. */
@@ -346,6 +369,8 @@ function watchMenus() {
 
 module.exports = function attach(api) {
   api.onServerStartup(watchMenus);
+  api.onCustomEvent("interface:closed", interfaceClosed);
+  api.onCustomEvent("interface:opened", interfaceOpened);
   api.onObjectInteraction("Anvil", { Smith: smith });
   api.onObjectInteraction("An experimental anvil", { Use: smith });
   api.onObjectInteraction("Rusted anvil", { Smith: smithRustedAnvil });

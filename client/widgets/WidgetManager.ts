@@ -244,7 +244,7 @@ export const SCRIPT_LAYOUT = "script-layout";
 /** What a script's position, size and hide ops change on a widget. */
 function layoutInputs(w: WidgetNode): string {
     // Absolute-position ops also write x/y; a raw round-trip must not erase a layout adjustment.
-    return `${w.rawX},${w.rawY},${w.rawWidth},${w.rawHeight},${w.xPositionMode},${w.yPositionMode},${w.widthMode},${w.heightMode},${w.isHidden},${w.x},${w.y}`;
+    return `${w.rawX},${w.rawY},${w.rawWidth},${w.rawHeight},${w.xPositionMode},${w.yPositionMode},${w.widthMode},${w.heightMode},${w.isHidden},${w.x},${w.y},${w.scrollX},${w.scrollY}`;
 }
 
 /**
@@ -646,16 +646,35 @@ export class WidgetManager {
         { parent: WidgetNode; before: string; beforeOwn: string; children: WidgetNode["children"] }
     >();
 
+    /** Bumped as a script starts a rebuild: a hit test taken before then names deleted children. */
+    childRebuildCount = 0;
+
     /** Called before a script clears a widget's dynamic children. */
     beginChildRebuild(parent: WidgetNode): void {
         const uid = (parent.uid ?? -1) | 0;
         if (uid < 0 || this.childRebuilds.has(uid)) return;
+        this.childRebuildCount++;
         this.childRebuilds.set(uid, {
             parent,
             before: this.rebuildSignature(parent),
             beforeOwn: this.rebuildSignature(parent, false),
             children: parent.children,
         });
+    }
+
+    /**
+     * Lays out rebuilt children not drawn yet, so hit testing finds them: a new child is 0x0 until
+     * then, and a pointer resting on it would miss its mouse-over.
+     */
+    layoutPendingRebuilds(): void {
+        const visit = (children: WidgetNode["children"]) => {
+            for (const child of children ?? []) {
+                if (!child) continue;
+                this.ensureLayout(child);
+                visit(child.children);
+            }
+        };
+        for (const { parent } of this.childRebuilds.values()) visit(parent.children);
     }
 
     /** Redraws the rebuilt widgets that came out different. Runs before the UI is drawn. */
@@ -1020,13 +1039,14 @@ export class WidgetManager {
     }
 
     /**
-     * PERF: Direct invalidation without batch check (used internally and after batch ends)
+     * PERF: Direct invalidation without batch check (used internally and after batch ends).
+     * With `unseen` nothing is redrawn: the widgets are listed there to lay out again instead.
      */
-    private invalidateWidgetDirect(w: WidgetNode, source?: string): void {
+    private invalidateWidgetDirect(w: WidgetNode, source?: string, unseen?: WidgetNode[]): void {
         if (!w) return;
         // If already dirty, still ensure the owning root region is marked for redraw.
         if (w.isLayoutValid === false) {
-            this.invalidateWidgetRender(w, source ?? "layout-already-dirty");
+            if (!unseen) this.invalidateWidgetRender(w, source ?? "layout-already-dirty");
             return;
         }
 
@@ -1036,14 +1056,15 @@ export class WidgetManager {
         this.dirtyLayoutWidgets.add(w);
 
         // Also mark render as dirty (layout change means we need to redraw)
-        this.invalidateWidgetRender(w, source ?? "layout-cascade");
+        if (unseen) unseen.push(w);
+        else this.invalidateWidgetRender(w, source ?? "layout-cascade");
 
         // Cascade down: If I change size, my children (who rely on my size) are now invalid
         // This includes BOTH dynamic children (from CC_CREATE) and static children (from cache)
         const dynamicChildren = this.getDynamicChildrenByParent(w);
         for (let i = 0; i < dynamicChildren.length; i++) {
             const child = dynamicChildren[i];
-            if (child) this.invalidateWidgetDirect(child, "layout-child");
+            if (child) this.invalidateWidgetDirect(child, "layout-child", unseen);
         }
 
         // PARITY FIX: Also invalidate static children (from cache with parentUid pointing here)
@@ -1054,7 +1075,7 @@ export class WidgetManager {
             const staticChildren = this.staticChildrenByParent.get(w.uid);
             if (staticChildren) {
                 for (const child of staticChildren) {
-                    if (child) this.invalidateWidgetDirect(child, "layout-static-child");
+                    if (child) this.invalidateWidgetDirect(child, "layout-static-child", unseen);
                 }
             }
 
@@ -1065,7 +1086,7 @@ export class WidgetManager {
             if (mounted) {
                 const mountedRoots = this.getAllGroupRoots(mounted.group | 0);
                 for (const root of mountedRoots) {
-                    if (root) this.invalidateWidgetDirect(root, "layout-mounted-root");
+                    if (root) this.invalidateWidgetDirect(root, "layout-mounted-root", unseen);
                 }
             }
         }
@@ -1096,11 +1117,17 @@ export class WidgetManager {
             const pending = Array.from(this.pendingInvalidations);
             this.pendingInvalidations.clear();
 
+            const unseen: WidgetNode[] = [];
             for (const w of pending) {
                 const before = this.batchLayoutBefore.get(w);
-                if (!this.batchLayoutRead && !this.batchForced.has(w) && before === layoutInputs(w)) continue;
-                this.invalidateWidgetDirect(w, "batch");
+                const same = !this.batchForced.has(w) && before === layoutInputs(w);
+                if (same && !this.batchLayoutRead) continue;
+                // A script that moved a widget, read a layout and put it back (4730, which places
+                // the mobile HUD's panels every few ticks) leaves stale layouts but nothing to draw.
+                this.invalidateWidgetDirect(w, "batch", same ? unseen : undefined);
             }
+            // With no redraw to come, nothing else would: input reads these positions too.
+            for (const w of unseen) this.ensureLayout(w);
         }
         if (this.batchDepth === 0) {
             this.batchLayoutBefore.clear();
@@ -1322,6 +1349,31 @@ export class WidgetManager {
             }
         }
 
+        return false;
+    }
+
+    /**
+     * Whether a canvas point is outside what shows of a widget: its own box, cut by every
+     * container above it (through the interface's mount too), as drawing clips them. Uses the
+     * bounds of the last draw; a widget or container without any doesn't clip.
+     */
+    isClippedAt(uid: number, x: number, y: number): boolean {
+        let widget = this.widgetByUid.get(uid);
+        // The bound only stops a malformed parent loop.
+        for (let depth = 0; widget && depth < 64; depth++) {
+            const { _absX, _absY, _absWidth, _absHeight } = widget;
+            if (_absX !== undefined && _absY !== undefined && _absWidth !== undefined && _absHeight !== undefined &&
+                (x < _absX || y < _absY || x >= _absX + _absWidth || y >= _absY + _absHeight)) {
+                return true;
+            }
+            // Drawn outside its mount, so the mount's containers don't clip it.
+            if (widget.__renderSeparately) return false;
+            const parentUid: number | undefined = widget.parentUid;
+            const aboveUid: number | undefined = parentUid !== undefined && parentUid !== -1
+                ? parentUid
+                : this.groupToContainerUid.get((widget.uid >>> 16) & 0xffff);
+            widget = aboveUid === undefined ? undefined : this.widgetByUid.get(aboveUid);
+        }
         return false;
     }
 

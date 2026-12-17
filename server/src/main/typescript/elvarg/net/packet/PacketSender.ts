@@ -340,6 +340,11 @@ export class PacketSender {
     return this;
   }
 
+  /** Every varp the client has been sent, by id (what a reconnecting client is replayed): the packets' own state. */
+  public sentVarps(): ReadonlyMap<number, number> {
+    return this.varps;
+  }
+
   public replayVarps(): void {
     for (const [id, value] of this.varps) this.player.getSession().sendClientPacket(encodeVarp(id, value));
   }
@@ -993,6 +998,18 @@ export class PacketSender {
     return this;
   }
 
+  /**
+   * A player action closes an open chat dialogue, and only the chatbox: live aborts the dialogue on
+   * the action's tick (trigger_ondialogabort, if_closesub) for inventory and worn options other than
+   * Examine, prayers, the quick-prayer and run toggles, spell casts and emotes, while tab stones and
+   * client-view buttons (world map, wiki, XP drops) leave it (server/docs/dialogue-click-close.md). The action
+   * runs after the close, so a dialogue it opens itself (a Rub menu) is the one left showing.
+   */
+  public closeChatForPlayerAction(): this {
+    if (this.chatboxGroupId >= 0) this.closeInterface(this.chatboxGroupId);
+    return this;
+  }
+
   public isChatboxInterface(groupId: number): boolean {
     return groupId === this.chatboxGroupId;
   }
@@ -1049,12 +1066,7 @@ export class PacketSender {
     const closed = this.closeTrackedInterfaces();
     this.endBankSearch(interfaceId);
     this.emitInterfaceClosed(interfaceId);
-    if (closed) {
-      if (interfaceId === 300 || interfaceId === 334 || interfaceId === 335) {
-        this.sendSubInterface((161 << 16) | 79, MAIN_INVENTORY_GROUP_ID, 1);
-      }
-      return this;
-    }
+    if (closed) return this;
     if (interfaceId >= 0) {
       this.player.getSession().sendClientPacket(encodeWidgetClose(interfaceId));
     }
@@ -1656,6 +1668,11 @@ export class PacketSender {
     return this.subInterfaceTargets.has(WORLD_MAP_GROUP_ID);
   }
 
+  /** Every group mounted as a sub-interface right now, with where and how (read-only copies). */
+  getOpenSubInterfaces(): SubInterfaceMount[] {
+    return [...this.subInterfaceTargets.values()];
+  }
+
   /** Whether `groupId` is mounted as a sub-interface (modal or overlay) right now. */
   isSubInterfaceOpen(groupId: number): boolean {
     return this.subInterfaceTargets.has(groupId);
@@ -1668,10 +1685,32 @@ export class PacketSender {
     return this.worldMapPosition;
   }
 
-  /** worldmap_transmitdata (1749): where the world map marks the player. */
+  /** The grave sent with that position, packed; -1 for none. */
+  private sentWorldMapGrave = -1;
+
+  getSentWorldMapGrave(): number {
+    return this.sentWorldMapGrave;
+  }
+
+  /**
+   * "world-map:markers" { player, grave }: the Gravestones plugin answers with the tile of the
+   * player's standing grave. Packed, or -1 without one.
+   */
+  worldMapGrave(): number {
+    pluginManager ??= (require("../../plugins/PluginManager") as typeof import("../../plugins/PluginManager")).PluginManager;
+    const markers: { player: unknown; grave: { x: number; y: number; z: number } | null } = { player: this.player, grave: null };
+    pluginManager.emitCustomEvent("world-map:markers", markers);
+    return markers.grave ? packWorldMapCoord(markers.grave.x, markers.grave.y, markers.grave.z) : -1;
+  }
+
+  /**
+   * worldmap_transmitdata (1749): where the world map marks the player, a clue (never seen sent
+   * in a live capture) and the player's grave.
+   */
   sendWorldMapPosition(location: Location): this {
     this.worldMapPosition = packWorldMapCoord(location.getX(), location.getY(), location.getZ());
-    return this.sendInterfaceScript(1749, [this.worldMapPosition, -1, -1]);
+    this.sentWorldMapGrave = this.worldMapGrave();
+    return this.sendInterfaceScript(1749, [this.worldMapPosition, -1, this.sentWorldMapGrave]);
   }
 
   /**

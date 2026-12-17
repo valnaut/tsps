@@ -150,6 +150,13 @@ export class QuickPrayers {
         11, 12, 13, 14, 22, 23, 15, 16, 17, 28, 25, 26, 24, 27,
     ];
 
+    /** The click toggles quick prayers: the orb's Activate or the prayer book's quick-prayer button. */
+    public static isToggleClick(groupId: number, childId: number, buttonNum: number): boolean {
+        if (buttonNum !== 1) return false;
+        return (groupId === QuickPrayers.PRAYER_WIDGET_GROUP_ID && childId === QuickPrayers.QUICK_PRAYER_WIDGET_CHILD_ID) ||
+            QuickPrayers.isPrayerOrb((groupId << 16) | childId);
+    }
+
     private static isPrayerOrb(widgetId: number): boolean {
         QuickPrayers.prayerOrbIds ??= QuickPrayers.PRAYER_ORB_COMPONENTS
             .map((name) => CacheDefinitions.getComponentId(name))
@@ -315,10 +322,15 @@ export class QuickPrayers {
     }
 
     private toggleQuickPrayers(): void {
-        if (QuickPrayers.PRAYER_HANDLER.ruinousBookOpen(this.player)) return;
-        // Recordings 243/1002313 t5770-5773, 227/1000351 t670: a 0-Prayer orb click sends only this line.
+        // The orb's script (cs2 7556) flips quickprayer_active on the click, so every refusal sends the
+        // real state back or the orb stays lit (live: varp 375 after each line, 101104 t1407, 101168 t670).
+        if (QuickPrayers.PRAYER_HANDLER.ruinousBookOpen(this.player)) {
+            this.player.getPacketSender().sendQuickPrayersState(this.enabled);
+            return;
+        }
         if (this.player.getSkillManager().getCurrentLevel(Skill.PRAYER) <= 0) {
             this.player.sendMessage(QuickPrayers.NO_POINTS_MESSAGE);
+            this.player.getPacketSender().sendQuickPrayersState(this.enabled);
             return;
         }
         if (this.enabled) {
@@ -334,14 +346,22 @@ export class QuickPrayers {
             const blocked = bookIds.map((prayerId) => QuickPrayers.PRAYER_DATA.prayerData.get(prayerId))
                 .find((prayer) => !QuickPrayers.canUse(this.player, prayer, false));
             if (selected.length === 0) {
-                // Recordings 237/01098 t7384, 241/1001364 t1364, 241/1001438 t5316: the line only, no varbit.
+                // Recordings 237/01098 t7384, 241/1001364 t1364, 241/1001438 t5316: the line, then varp 375.
                 this.player.sendMessage(QuickPrayers.NONE_SELECTED_MESSAGE);
-                return;
+                this.enabled = false;
             } else if (blocked) {
                 QuickPrayers.canUse(this.player, blocked, true);
                 this.enabled = false;
             } else {
-                QuickPrayers.PRAYER_HANDLER.deactivatePrayers(this.player, false);
+                // Prayers outside the preset go off quietly. A preset prayer that is already on stays on,
+                // as it does beside a prayer clicked on in the tab, rather than going off and on again:
+                // that would restart what it has built up, such as Preserve's 15-second warm-up (Wiki: Preserve).
+                const active = this.player.getPrayerActive();
+                for (let prayerId = 0; prayerId < active.length; prayerId++) {
+                    if (active[prayerId] && !bookIds.includes(prayerId)) {
+                        QuickPrayers.PRAYER_HANDLER.deactivatePrayer(this.player, prayerId, false);
+                    }
+                }
                 this.player.getPacketSender().sendVarbit(
                     QuickPrayers.PRAYER_ALL_ACTIVE_VARBIT,
                     this.selectedPrayerMask(),
