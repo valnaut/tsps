@@ -399,6 +399,16 @@ function processPlayer(state, player, api) {
 }
 
 /**
+ * "item:dropping" { player, inWilderness }: a dropped stack shows to everyone at once only on Wilderness
+ * ground (Wiki: Drop). Core's zone test knows world.json and the safe buildings; this plugin also knows
+ * the Ferox Enclave and its buffer, where a drop stays the dropper's for the usual minute (issue 8552).
+ */
+function markDropGround(event) {
+  const facts = tileFactsOf(event.player);
+  if (facts) event.inWilderness = facts.inWilderness;
+}
+
+/**
  * "wilderness:left" { player }: off Wilderness ground, where items can be lost (Ferox Enclave and
  * the safe buildings are off it). Walking, teleporting and dying all count; logging out doesn't.
  */
@@ -485,6 +495,12 @@ function canAttack(attacker, target, method) {
   if (!attacker?.isPlayer?.() || !target?.isPlayer?.()) {
     return null;
   }
+
+  // "wilderness:attack-policy" { attacker, target, defer }: a world mode whose PvP covers the whole map
+  // (Deadman) sets defer, and neither the Wilderness boundary nor its level range decide the fight.
+  const policy = { attacker, target, defer: false };
+  pluginApi?.emitCustomEvent("wilderness:attack-policy", policy);
+  if (policy.defer) return null;
 
   if (method?.warpedSceptreBuiltInSpell === true && isInWilderness(target)) {
     return false;
@@ -760,7 +776,7 @@ module.exports = {
       help: "Maximum combat level difference on unlevelled PvP ground on PvP worlds. Levelled Wilderness tiles keep their usual range.",
     },
   },
-  _test: { canAttack, webCutChance, webTool, webSlashAnimation, slashWeb, websBeingSlashed },
+  _test: { canAttack, webCutChance, webTool, webSlashAnimation, slashWeb, websBeingSlashed, markDropGround },
   register(api) {
     require("./wilderness/Statistics.Wilderness")(api, isInWilderness);
     require("./wilderness/Diary.Wilderness")(api);
@@ -773,6 +789,7 @@ module.exports = {
 
     api.onServerStartup(() => registerWildernessArea(api, state));
     api.onCustomEvent("wilderness:rules", (request) => answerRules(api, state, request));
+    api.onCustomEvent("item:dropping", markDropGround);
     api.onPlayerLogin(({ player }) => onPlayerLogin(state, api, player));
     api.onPlayerDisconnect(({ player }) => onPlayerDisconnect(state, player));
     api.onObjectInteraction("Web", { Slash: (event) => slashWeb(api, event) });

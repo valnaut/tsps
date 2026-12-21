@@ -31,16 +31,16 @@ test('canonical Brutus rows load the Wiki respawn without losing cache combat an
 });
 
 function harness(name) {
-  const hooks = {}, events = {}, tasks = [];
+  const hooks = {}, events = {}, tasks = [], persisted = [];
   const api = new Proxy({
     core: { ...core, TaskManager: { submit: (task) => tasks.push(task) } },
     onCustomEvent: (name, handler) => (events[name] ??= []).push(handler),
     emitCustomEvent: (name, event) => (events[name] ?? []).forEach(handler => handler(event)),
-    persistAttribute: noop,
+    persistAttribute: (key) => persisted.push(key),
   }, { get: (target, key) => target[key] ?? ((...args) => { (hooks[key] ??= []).push(args.find(arg => typeof arg === 'function')); }) });
   require(`../plugins/quests/quests/${name}.Quest`)(api);
   const quest = getRegisteredQuests().at(-1);
-  return { api, hooks, events, tasks, quest,
+  return { api, hooks, events, tasks, persisted, quest,
     emit: (name, event) => (events[name] ?? []).forEach(handler => handler(event)),
     line(p, npcId, text) { const event = { player: p, npcId, text }; this.emit('npc-dialogue:line', event); return event; },
     action(p, npcId, stepId) { const event = { player: p, npcId, stepId }; this.emit('npc-dialogue:action', event); return event; },
@@ -228,6 +228,17 @@ test('Harlow takes one beer, remembers it in vampire_secondary and hands over on
   assert.equal(h.hooks.onNpcDialogueCondition[0]({ npcId: N.DR_HARLOW, player: p, text: 'If the player lost the stake:' }), false);
 });
 
+test('Dr Harlow asks about the Count once after Vampyre Slayer, then only for a drink', () => {
+  const h = harness('VampyreSlayer'), p = player();
+  const talk = () => h.hooks.onNpcDialogueVariant[0]({ npcId: N.DR_HARLOW, player: p }).variant;
+  h.quest.setStage(p, 3);
+  assert.equal(talk(), 'single-time-dialogue-after-vampyre-slayer');
+  assert.equal(talk(), 'standard-dialogue');
+  assert.ok(h.persisted.includes('vampyre-slayer:harlow-greeted'), 'the once-only flag survives a relog');
+  const pages = require('../data/definitions/npc-dialogues.json')['Dr Harlow'].variants;
+  assert.equal(pages['single-time-dialogue-after-vampyre-slayer'][0].npc ?? pages['single-time-dialogue-after-vampyre-slayer'][0].text, 'Yoush back! Killed that vampyre yet?');
+});
+
 test('Morgan marks the legends and the relieved talk in vampire_secondary', () => {
   const h = harness('VampyreSlayer'), p = player(), varbits = new Map();
   const packet = p.getPacketSender();
@@ -373,7 +384,7 @@ test('Count coffin controls the private fight, garlic drains, restoration, candl
   assert.deepEqual(count.anims, [3115]);
   assert.equal(count.target, undefined, 'the rising Count does not swing on its spawn tick');
   run(11);
-  assert.equal(count.target, p); assert.equal(count.xpRate, 0.025);
+  assert.equal(count.target, p); assert.equal(count.xpRate, undefined, 'his -97.5% comes from npc-combat-xp-bonuses.json');
 
   p.items.set(I.GARLIC, 1);
   const tick = () => p.area.process(count);

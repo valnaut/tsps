@@ -566,7 +566,7 @@ function solarflareHit(run) {
   });
 }
 
-function tendSolarflare(run) {
+function tendSolarflare(run, { harmless = false } = {}) {
   const flare = run.solarflare;
   const level = SOLARFLARE[tier(run, "solarflare")];
   if (!flare || !level) return;
@@ -584,7 +584,7 @@ function tendSolarflare(run) {
       // The rest: the tick that just ended was a resting one with the player on the orb (not the
       // arrival tick, when the orb moved). R8: a 7-tick corner rest under the player,
       // six hits, one per resting tick.
-      if (shared && orb.movedAt !== run.waveTicks - 1) solarflareHit(run);
+      if (!harmless && shared && orb.movedAt !== run.waveTicks - 1) solarflareHit(run);
       continue;
     }
     orb.index = (orb.index + 1) % orb.path.length;
@@ -593,7 +593,7 @@ function tendSolarflare(run) {
     orb.movedAt = run.waveTicks;
     // Capture: four tiles a side at a two-tick interval, then seven ticks held on the corner.
     orb.nextStep = run.waveTicks + (next.corner && level.cornerRest > 0 ? level.cornerRest : level.moveEvery);
-    if (!shared) continue;
+    if (!shared || harmless) continue;
     // Capture (R9, four times): tier III turns the protection prayer off on the
     // step-off tick itself, one tick before the hitsplat, and only when one was on.
     if (level.disablesPrayer && disableProtectionPrayer(run)) {
@@ -776,6 +776,43 @@ function tendTotems(run) {
   }
 }
 
+// ---------------------------------------------------------------- Echo Sol's totems
+
+/**
+ * Raging Echoes' Echo Sol Heredit (Wiki): at each phase change "he will spawn multiple Healing Totems that, after a delay,
+ * will begin healing" him for 17 HP per totem, shot down with no tick delay; the last phase's stand "in the corners of the
+ * arena". Ours: two totems per phase change at free tiles of the middle block, four in the corners for the last; the first heal
+ * seven ticks after they rise, then every six (the Totemic modifier's timing, Hazards.TOTEM).
+ */
+const ECHO_TOTEM = { heal: 17, perPhase: 2 };
+
+function echoTotems(run, corners) {
+  const fight = run.solFight;
+  if (!fight?.echo) return;
+  const { minX, maxX, minY, maxY } = Patterns.ARENA;
+  const wanted = corners
+    ? [{ x: minX + 1, y: minY + 1 }, { x: maxX - 1, y: minY + 1 }, { x: minX + 1, y: maxY - 1 }, { x: maxX - 1, y: maxY - 1 }]
+    : Array.from({ length: ECHO_TOTEM.perPhase }, () => beeTile(run));
+  run.echoTotems ??= [];
+  for (const tile of wanted) {
+    const spot = tile && (free(run, tile.x, tile.y) ? tile : nearbyFreeTile(run, tile));
+    const totem = spot ? spawnHazard(run, NPC.TOTEM, spot) : null;
+    if (totem) run.echoTotems.push({ totem, nextHeal: run.waveTicks + TOTEM.firstHeal });
+  }
+}
+
+function tendEchoTotems(run) {
+  const sol = run.solFight?.npc;
+  if (!run.echoTotems?.length || !alive(sol)) return;
+  for (const record of run.echoTotems) {
+    if (!alive(record.totem)) continue;
+    record.totem.setMobileInteraction?.(sol);
+    if (run.waveTicks < record.nextHeal) continue;
+    record.nextHeal = run.waveTicks + TOTEM.healEvery;
+    if (sol.getHitpoints() < sol.getMaxHitpoints()) sendHeal(run, record.totem, sol, ECHO_TOTEM.heal);
+  }
+}
+
 // ---------------------------------------------------------------- volatility
 
 function explosionGfx(kind) {
@@ -919,6 +956,18 @@ function tick(run) {
   tendSolarflare(run);
   tendSand(run);
   tendTotems(run);
+  tendEchoTotems(run);
+}
+
+/**
+ * Volatility's wave 12: the orbs kept past Sol's kill go on patrolling until the chest tick, when
+ * `cleared` removes them with everything else. 231/911282 (normal world, Solarflare I + Volatility I):
+ * kill t11388, the four orbs crawl on t11392/11394/11396/11398 (the corner hold, then a tile every
+ * two ticks) and all four are deleted with the chest (50741) on t11399. The recording never has the
+ * player on an orb after the kill, so whether one still burns is unknown: here they no longer hurt.
+ */
+function tendKeptSolarflare(run) {
+  tendSolarflare(run, { harmless: true });
 }
 
 /** A wave is over: swarms, the orbs and totems go, and so does any sand that isn't permanent. */
@@ -930,6 +979,7 @@ function waveEnded(run, { keepSolarflare = false } = {}) {
   run.bees = [];
   if (!keepSolarflare) run.solarflare = null;
   run.totems.clear();
+  run.echoTotems = [];
   clearSand(run, false);
 }
 
@@ -939,7 +989,7 @@ function cleared(run) {
 }
 
 module.exports = {
-  NPC, PILLARS, SOLARFLARE_RINGS, ARENA_MIDDLE, squareRing, startIndex, addSand, hasSand, javelinLanded, enemyDied, enemyLeft, waveStarted, tick, waveEnded, cleared, removeSolGib,
+  echoTotems, NPC, PILLARS, SOLARFLARE_RINGS, ARENA_MIDDLE, squareRing, startIndex, addSand, hasSand, javelinLanded, enemyDied, enemyLeft, waveStarted, tick, tendKeptSolarflare, waveEnded, cleared, removeSolGib,
 };
 
 module.exports.register = function registerColosseumHazards(api) {
@@ -947,3 +997,5 @@ module.exports.register = function registerColosseumHazards(api) {
 };
 module.exports.beeBeforeDeath = beeBeforeDeath;
 module.exports.beeTile = beeTile;
+module.exports.tendEchoTotems = tendEchoTotems;
+module.exports.ECHO_TOTEM = ECHO_TOTEM;
