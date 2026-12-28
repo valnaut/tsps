@@ -16,6 +16,7 @@
 
 const Shared = require("./Shared.Colosseum");
 const Run = require("./Run.Colosseum");
+const { died } = require("../../world/Landing");
 
 const LOBBY_STAIRS_ID = 50750;
 const TUNNEL_ID = 50751;
@@ -40,13 +41,13 @@ function syncGloryOnLogin({ player }) {
 }
 
 function goDown({ player }) {
-  Shared.fadeMove(player, () => player.moveTo(Shared.loc(Shared.LOBBY)));
+  Shared.fadeMove(player, () => died(player) || player.moveTo(Shared.loc(Shared.LOBBY)));
   return true;
 }
 
 function goUp(event) {
   if (event.objectId !== LOBBY_STAIRS_ID) return false;
-  Shared.fadeMove(event.player, () => event.player.moveTo(Shared.loc(Shared.CITY)));
+  Shared.fadeMove(event.player, () => died(event.player) || event.player.moveTo(Shared.loc(Shared.CITY)));
   return true;
 }
 
@@ -54,8 +55,16 @@ function goUp(event) {
  * Into the arena. A league character carrying the Varlamore echo orb is asked first ("echo-boss:entry"); No (or an Echo's
  * own Yes, which brings its `echoToken`) goes on to `enter`.
  */
+function entryRefused(player) {
+  // `colosseum:enter` { player, refused }: asked on the warning's "Yes" too (Deadman: the skulled).
+  const request = { player, refused: false };
+  Shared.api().emitCustomEvent("colosseum:enter", request);
+  return request.refused;
+}
+
 function enterArena(player, { echoToken = null, asked = false } = {}) {
   if (Run.runOf(player)) return;
+  if (entryRefused(player)) return;
   if (!echoToken && !asked) {
     const entry = { player, boss: "sol-heredit", enter: () => enterArena(player, { asked: true }), handled: false };
     Shared.api().emitCustomEvent("echo-boss:entry", entry);
@@ -67,6 +76,7 @@ function enterArena(player, { echoToken = null, asked = false } = {}) {
   player.setAttribute(Shared.ATTR.ENTERING, true);
   Shared.fadeMove(player, () => {
     player.setAttribute(Shared.ATTR.ENTERING, false);
+    if (died(player)) return player.getPacketSender().setBusyModal(false);
     Run.start(player, { echoToken });
   });
 }
@@ -75,6 +85,7 @@ function confirmEntry(player) {
   Shared.options(player, "Are you sure you wish to enter the Fortis Colosseum?",
     "Yes, I understand the risks.", () => enterArena(player),
     "Yes, and don't ask again.", () => {
+      if (entryRefused(player)) return; // a refused answer changes nothing
       player.setAttribute(Shared.ATTR.NO_WARNING, true);
       enterArena(player);
     },
@@ -112,6 +123,11 @@ function gateBankChest(event) {
   if ((option === "Use" || option === "Collect") && bankChest(event)) event.handled = true;
 }
 
+/** "bank:booth-closed": an item used on the chest gets the same words (rsprox 237/04108 tick 266). */
+function refuseItems(request) {
+  if (request.item && bankChest(request)) request.closed = request.answered = true;
+}
+
 /** Minimus's first talk is his introduction (and lets you through the tunnel). */
 function minimusVariant({ player, npcId }) {
   if (npcId !== Shared.NPC.MINIMUS_LOBBY || hadIntro(player)) return null;
@@ -147,6 +163,7 @@ module.exports = function registerColosseumLobby(api) {
   api.onObjectInteraction(Shared.OBJECT.TUNNEL, { Enter: tunnel });
   // Ahead of the generic bank and collection-box handlers, which would otherwise answer first.
   api.onBeforeObjectInteraction(gateBankChest);
+  api.onCustomEvent("bank:booth-closed", refuseItems);
   api.onNpcDialogueVariant(minimusVariant);
   api.onCustomEvent("npc-dialogue:line", fillRank);
   api.onCustomEvent("colosseum:has-rank", answerHasRank);

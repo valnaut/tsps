@@ -21,6 +21,7 @@ const Attacks = require('../plugins/bosses/corporealbeast/Attacks.CorporealBeast
 const DarkCore = require('../plugins/bosses/corporealbeast/DarkCore.CorporealBeast');
 const Shields = require('../plugins/bosses/corporealbeast/SpiritShields.CorporealBeast');
 const Commands = require('../plugins/bosses/corporealbeast/Commands.CorporealBeast');
+const { withRolls } = require('./helpers/roll-hit.cjs');
 
 const hooks = { objects: {}, zones: [], prompts: [], startup: [], methods: {}, hitModify: [], death: [] };
 let modeApi;
@@ -78,8 +79,9 @@ function fakePlayer({ x, y, z = 2 } = Shared.LOBBY) {
     moveTo(location) { p.location = location; },
     sendMessage: (message) => p.messages.push(message),
     getAttribute: (key) => p.attributes.get(key),
-    target: null,
+    target: null, inLogoutCombat: () => false,
     getCombat: () => ({
+      getTeleblockTimer: () => ({ finished: () => true }),
       getTarget: () => p.target,
       getAttacker: () => null,
       getHitQueue: () => ({ addPendingDamage: (hits) => p.damage.push(...hits.map((hit) => hit.getDamage())) }),
@@ -180,7 +182,7 @@ test('no entering the cave while in combat (Wiki)', () => {
   player.target = {};
   hooks.objects.Cave.Enter({ player, objectId: Shared.OBJECT.CAVE });
   assert.equal(player.location.getZ(), 0);
-  assert.equal(player.messages.at(-1), 'You cannot enter the cave while in combat.');
+  assert.equal(player.messages.at(-1), 'You cannot enter the cave whilst in combat.');
 });
 
 test('the cave leads to the lobby, and its exit asks before the Wilderness', () => {
@@ -300,15 +302,15 @@ test('melee and ranged deal half unless a Corpbane weapon stabs; magic is full',
 });
 
 test('a blow on it is halved and counted on the overlay', () => {
-  const { CombatType } = PluginManager.getCoreApi();
+  const { CombatType, HitDamage, HitMask } = PluginManager.getCoreApi();
   const corp = fakeNpc(319, 2994, 4253);
   const player = fakePlayer({ x: 2990, y: 4255 });
   player.getEquipment = () => ({ getItems: () => [] });
   player.getFightType = () => ({ getBonusType: () => 1 });
-  const parts = [{ value: 30, getDamage() { return this.value; }, setDamage(v) { this.value = v; } }];
-  const hit = { getAttacker: () => player, getCombatType: () => CombatType.MELEE, getHits: () => parts, updateTotalDamage() {}, getTotalDamage: () => parts[0].value };
+  const parts = [new HitDamage(30, HitMask.RED)];
+  const hit = withRolls({ getAttacker: () => player, getCombatType: () => CombatType.MELEE, getHits: () => parts, updateTotalDamage() {}, getTotalDamage: () => parts[0].getDamage() });
   hooks.hitModify.forEach((handler) => handler({ npc: corp, hit }));
-  assert.equal(parts[0].value, 15);
+  assert.equal(parts[0].getDamage(), 15);
   assert.equal(player.varbits.get(999), 15);
   hooks.hitModify.forEach((handler) => handler({ npc: corp, hit }));
   assert.equal(player.varbits.get(999), 22, 'it adds up');
@@ -417,6 +419,7 @@ function shieldMaker({ prayer = 99, smithing = 99, items = [] } = {}) {
   p.getInventory = () => ({
     slots,
     contains: (id) => slots.some((slot) => slot.id === id),
+    getAmount: (id) => slots.filter((slot) => slot.id === id).length,
     getItems: () => slots,
     setItem: (index, item) => { slots[index] = slot(item.getId()); },
     deleteNumber: (id) => { const slot = slots.find((s) => s.id === id); if (slot) slot.id = -1; },
@@ -455,6 +458,15 @@ test('a sigil on an anvil makes its shield: hammer, 90 Prayer, 85 Smithing, 1,80
   assert.ok(player.getInventory().contains(12817), 'the elysian spirit shield');
   assert.ok(player.getInventory().contains(ITEM.HAMMER), 'the hammer stays');
   assert.equal(Shields.attach({ player, itemId: 1 }), false, 'other items on an anvil fall through');
+});
+
+test('the Imcando hammer attaches a sigil (Wiki: Imcando hammer)', () => {
+  const { ITEM } = Shields;
+  for (const id of [25644, 29775]) {
+    const player = shieldMaker({ items: [12819, ITEM.BLESSED_SPIRIT_SHIELD, id] });
+    Shields.attach({ player, itemId: 12819 });
+    assert.equal(player.xp, 1800);
+  }
 });
 
 test('::corpkill finishes the Beast in your room, credited to you', () => {

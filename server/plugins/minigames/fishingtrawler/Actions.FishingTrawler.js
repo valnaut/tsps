@@ -15,6 +15,7 @@
 
 const Shared = require("./Shared.FishingTrawler");
 const Sea = require("./Sea.FishingTrawler");
+const { holdsHammer } = require("../../items/Hammers");
 
 let hullSpots = null;
 let rails = null;
@@ -139,8 +140,9 @@ function tentacleSide(npc) {
 function hackAnimation(axe) {
   const cache = Shared.core().CacheDefinitions;
   const name = cache.getObjNames().get(axe.id) ?? "";
-  const kind = name.replace(/_axe.*$/, "").replace(/^trailblazer$/, "trailblazer");
-  return cache.getSeqId(`human_trawler_hack_axe_${kind}`) ?? axe.animationId ?? null;
+  const hack = (kind) => cache.getSeqId(`human_trawler_hack_axe_${kind}`);
+  // The whole name first: a Dragon axe (or) is trailblazer_axe_no_infernal, an Infernal axe (or) trailblazer_axe.
+  return hack(name.replace("_axe", "")) ?? hack(name.replace(/_axe.*$/, "")) ?? axe.animationId ?? null;
 }
 
 function chopTentacle({ player, npc }, random = Math.random) {
@@ -181,7 +183,7 @@ function fixRail({ player, objectId }) {
   if (!side) return false;
   const voyage = voyageFor(player);
   if (!voyage) return true;
-  if (!Shared.carries(player, Shared.ids().items.hammer)) {
+  if (!holdsHammer(Shared.core(), player)) {
     player.sendMessage(Shared.message("noHammer"));
     return true;
   }

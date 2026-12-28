@@ -56,9 +56,11 @@ function dropOnDeath(game, player, where) {
   drop(fragment, carried[fragment]);
 }
 
+/** Every death starts here, and only one that begins in a game is the game's. */
 function dyingStarts(event) {
   const game = Match.gameOf(event.player);
   if (game) dying.set(event.player, game);
+  else dying.delete(event.player);
 }
 
 /** The core drops ordinary bones at every death; the arena's own are Soul Wars bones. */
@@ -102,14 +104,17 @@ function died(event) {
   ghosts.set(player, game.elapsed + Common.data.ghostTicks);
   Common.varbit(player, "soul_wars_recent_death", 1);
   ghostLook(player, true);
+  Common.attackOption(player, false);
   Common.later(Common.data.ghostTicks, () => {
     Common.varbit(player, "soul_wars_recent_death", 0);
     ghostLook(player, false);
+    if (Match.gameOf(player) === game) Common.attackOption(player, true);
   });
 }
 
+/** A preview (the Items Kept on Death screen) goes by the game alone. */
 function keepItems(event) {
-  if (Match.gameOf(event.player) || dying.has(event.player)) event.shouldDrop = false;
+  if (Match.gameOf(event.player) || !event.preview && dying.has(event.player)) event.shouldDrop = false;
 }
 
 /** Barriers: base ones let their team through, sanctuary ones the living out. */

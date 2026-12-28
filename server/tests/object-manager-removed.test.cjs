@@ -86,6 +86,22 @@ test('a removed map object is remembered (hidden on scene reloads); a runtime fi
     assert.equal(removed().length, before + 1, 'and removing it again is remembered');
 });
 
+test('an instance\'s removed object is remembered while the instance lasts, and never after it', () => {
+    const area = new (class extends PrivateArea {})();
+    const [first, second] = [100, 101].map((x) => new GameObject(26185, new Location(x, 100, 0), 10, 0, area));
+    const recorded = () => removed().filter((object) => object.getPrivateArea() === area);
+    ObjectManager.register(first, false);
+    ObjectManager.register(second, false);
+    ObjectManager.deregister(first, false);
+    assert.deepEqual(recorded(), [first], 'a scene reload has to hide it');
+    area.destroy();
+    assert.deepEqual(recorded(), [], 'the instance takes its records with it');
+    // A quest's logout hook takes its own objects down after the player has left the area and destroyed it.
+    ObjectManager.deregister(second, false);
+    assert.deepEqual(recorded(), []);
+    assert.ok(!World.getObjects().includes(second), 'it is still taken out of the world');
+});
+
 test('a respawning tree or rock restores the map: nothing stays in the runtime object list', () => {
     RegionManager.loadMapFiles(3204, 3229);
     const tree = MapObjects.get(56230, new Location(3204, 3229, 0), null); // any map object stands in
@@ -126,6 +142,7 @@ test('runtime objects are indexed by tile and region, in step with the world lis
     // A scene load sends the objects in view only.
     const sent = [];
     const player = {
+        getAttribute: () => undefined, // not an official client's session (NativeClientMap.show)
         getPrivateArea: () => null,
         getPacketSender: () => ({ sendObject: (object) => sent.push(object), sendObjectRemoval: () => {} }),
     };
@@ -144,6 +161,7 @@ test('a runtime object removed while out of a player\'s scene is removed when th
         return {
             packets,
             inScene,
+            getAttribute: () => undefined,
             getPrivateArea: () => null,
             getSession() { return { isTileInScene: () => this.inScene }; },
             getPacketSender: () => ({
@@ -189,6 +207,7 @@ test('an in-place swap (a lever down and up) sends one add each way and is put r
         return {
             packets,
             inScene,
+            getAttribute: () => undefined,
             getPrivateArea: () => null,
             getSession() { return { isTileInScene: () => this.inScene }; },
             getPacketSender: () => ({
@@ -236,6 +255,7 @@ test('a lever that goes back up while its puller is inside a private area is put
     const packets = [];
     const watcher = {
         area: null,
+        getAttribute: () => undefined,
         getPrivateArea() { return this.area; },
         getSession: () => ({ isTileInScene: () => true }),
         getPacketSender: () => ({
@@ -280,6 +300,7 @@ test('owner objects resolve through normal loc lookup and only enter their owner
     const player = (packets) => ({
         getPacketSender: () => ({ getVarbit: () => 0, getVarp: () => 0,
             sendObject: (entry) => packets.push(entry), sendObjectRemoval() {} }),
+        getAttribute: () => undefined,
         getPrivateArea: () => null,
         getRights: () => 0,
         getSession: () => ({ isTileInScene: () => true }),
@@ -410,6 +431,7 @@ test('a closed door snapshot replays when a player returns after missing auto-cl
     assert.equal(objects(), before + 1, 'keep the closed snapshot for clients that missed it');
     const sent = [];
     ObjectManager.onRegionChange({
+        getAttribute: () => undefined,
         getPrivateArea: () => null,
         getPacketSender: () => ({ sendObject: (object) => sent.push(object), sendObjectRemoval() {} }),
     }, 3200, 3200);

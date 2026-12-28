@@ -15,6 +15,7 @@
  * accepted at once. Without a group (or without that plugin) nothing changes.
  */
 
+const Entering = require("../../combat/EnteringInCombat");
 const Shared = require("./Shared.TheatreOfBlood");
 const Parties = require("./Parties.TheatreOfBlood");
 const Raid = require("./RaidState.TheatreOfBlood");
@@ -67,11 +68,43 @@ const HARD_LOCKED = "Everyone in your party must have completed the Theatre of B
 const GROUPING_ACTIVITY = "Theatre of Blood";
 const pendingApplicantHud = new WeakMap();
 const pendingPartyHandover = new WeakMap();
+/** cutscene_status: on while a quest scene plays, whatever quest owns it. */
+const CUTSCENE_STATUS_VARBIT = 542;
+/** Players with a delayed party-panel restore booked (see enterVerSinhaza). */
+const hudRestores = new WeakSet();
+/** Players whose lobby exit a quest scene deferred (see leaveVerSinhaza): still owed one if
+ * the scene does not bring them back to Ver Sinhaza. Keyed by the player alone, so any quest's
+ * scene (cutscene_status is the only signal) defers the same way, without either side knowing
+ * the other. */
+const deferredExits = new WeakSet();
+
+/** Inside a quest scene: the lobby stands aside. Its teleport out of Ver Sinhaza defers the
+ * lobby leave until the scene ends (see leaveVerSinhaza), and its return is not an arrival
+ * (the party panel shares overlay slot 161:1 with the scene's fades, so mounting it on
+ * entry would wipe the fade-in the player is looking at). */
+function inQuestScene(player) {
+  return player?.getPacketSender?.()?.getVarbit?.(CUTSCENE_STATUS_VARBIT) === 1;
+}
+
+/** The panel goes back on once the scene's fade has closed: booked a few ticks after the
+ * skipped entry, and rebooked while the scene still plays. */
+function restoreHudSoon(player) {
+  if (hudRestores.has(player)) return;
+  hudRestores.add(player);
+  Shared.later(player, 5, () => {
+    hudRestores.delete(player);
+    if (player.isRegistered?.() === false) return;
+    if (!Shared.inVerSinhaza(player.getLocation())) return;
+    if (inQuestScene(player)) { restoreHudSoon(player); return; }
+    enterVerSinhaza({ player });
+  });
+}
 
 // ---------------------------------------------------------------- the HUD in Ver Sinhaza
 
 /** The HUD lists the party's names (component 12) and varbit 6440 (tob_client_partystatus) says 1. */
 function refreshHud(player) {
+  if (inQuestScene(player)) return;
   const party = Parties.partyOf(player);
   if (party && pendingApplicantHud.get(player) === party) return;
   const sender = player.getPacketSender();
@@ -85,7 +118,8 @@ function refreshHud(player) {
 function refreshParty(party, deferHudFor = null) {
   if (!party) return;
   for (const member of party.members) {
-    if (member !== deferHudFor) refreshHud(member);
+    // The members of a running raid have its HUD instead.
+    if (member !== deferHudFor && !party.raid?.players.includes(member)) refreshHud(member);
     if (isViewing(member, party)) openInformation(member, party);
   }
   for (const applicant of party.applicants) {
@@ -95,13 +129,25 @@ function refreshParty(party, deferHudFor = null) {
 
 function enterVerSinhaza({ player }) {
   if (Raid.raidOf(player)) return;
+  // Back from a quest scene: the fade-in still owns slot 161:1, so the panel waits
+  // until it has closed instead of replacing it on this tick.
+  if (inQuestScene(player)) { restoreHudSoon(player); return; }
   refreshHud(player);
   Shared.fade(player, 200);
 }
 
-/** Leaving Ver Sinhaza (other than into the theatre) leaves a party or withdraws an application. */
-function leaveVerSinhaza({ player }) {
-  if (Raid.raidOf(player)) return;
+/** "gameframe:ready": Play on the welcome screen sent the game window again, without the party panel and the town's dimming on it. */
+function showAfterPlay({ player }) {
+  if (Shared.inVerSinhaza(player.getLocation())) enterVerSinhaza({ player });
+}
+
+/** In a raid, inside or on the way in; a member still outside has the lobby's ways out of the party. */
+function isRaiding(player) {
+  return Raid.raidOf(player)?.isInside(player) ?? false;
+}
+
+/** The lobby exit itself: out of the party (with its line), the HUD closed, any application withdrawn. */
+function applyLobbyExit(player) {
   leaveParty(player, { leftLobby: true });
   player.getPacketSender().closeSubInterface(Shared.OVERLAY_HUD_UID);
   player.getPacketSender().sendVarbit(VARBIT.PARTY_STATE, 0);
@@ -112,10 +158,53 @@ function leaveVerSinhaza({ player }) {
   }
 }
 
+/**
+ * Leaving Ver Sinhaza (other than into the theatre) leaves a party or withdraws an application.
+ * Into a quest scene it does neither yet: the scene may bring the player straight back, and only
+ * where it leaves them decides. The exit is deferred and reconciled when the scene ends.
+ */
+function leaveVerSinhaza({ player }) {
+  if (isRaiding(player)) return;
+  if (inQuestScene(player)) { deferLobbyExit(player); return; }
+  applyLobbyExit(player);
+}
+
+/** The scene took the player out of Ver Sinhaza: owe the lobby exit, but only if the scene
+ * does not bring them back. Rechecked periodically until the scene is over, however it ends
+ * (a normal return, a death at respawn, a logout, a server move out of the scene). */
+function deferLobbyExit(player) {
+  if (deferredExits.has(player)) return;
+  deferredExits.add(player);
+  reconcileDeferredExit(player);
+}
+
+function reconcileDeferredExit(player) {
+  if (!deferredExits.has(player)) return;
+  // Gone (a logout already left the party in logoutFromLobby): nothing to tell them.
+  if (player.isRegistered?.() === false) { deferredExits.delete(player); return; }
+  // Back in Ver Sinhaza, by a normal return or a scene recovery on login: the party stands.
+  if (Shared.inVerSinhaza(player.getLocation())) { deferredExits.delete(player); return; }
+  if (inQuestScene(player)) {
+    Shared.later(player, 5, () => reconcileDeferredExit(player));
+    return;
+  }
+  deferredExits.delete(player);
+  if (isRaiding(player)) return;
+  applyLobbyExit(player);
+}
+
+/** A login under a deferred exit (the same player back in the world): settle it where they logged in. */
+function loginWithDeferredExit({ player }) {
+  reconcileDeferredExit(player);
+}
+
 function leaveParty(player, { leftLobby = false } = {}) {
   const party = Parties.partyOf(player);
-  if (!party || party.raid) return;
-  party.remove(player);
+  const raid = party?.raid;
+  // Only a member still outside: a logout inside keeps its place in the raid, and comes by here too (logoutFromLobby).
+  if (!party || raid && (raid.isInside(player) || !raid.players.includes(player))) return;
+  if (raid) raid.letGo(player);
+  else party.remove(player);
   pendingApplicantHud.delete(player);
   // No normal-world recording of the lobby-leave line; 227/01779 tick 13028 (Leagues V) and
   // 234/03299 tick 10627 (Grid Master) carry it, corroboration only.
@@ -125,6 +214,13 @@ function leaveParty(player, { leftLobby = false } = {}) {
   player.getPacketSender().sendConfig(VARP.HAS_PARTY, -1);
   refreshParty(party);
   if (!leftLobby) refreshHud(player);
+}
+
+/** "tob:let-go" { player }: out of a raid they never went into. */
+function letGo({ player }) {
+  player.getPacketSender().sendConfig(VARP.HAS_PARTY, -1);
+  if (Shared.inVerSinhaza(player.getLocation())) refreshHud(player);
+  else player.getPacketSender().closeSubInterface(Shared.OVERLAY_HUD_UID);
 }
 
 // ---------------------------------------------------------------- 364: the party list
@@ -175,8 +271,18 @@ function clickListButton(event) {
   if (slot === LIST_BUTTON.REFRESH) {
     openOverview(player);
   } else if (slot === LIST_BUTTON.MY_PARTY) {
-    if (Raid.raidOf(player)) return;
+    if (isRaiding(player)) return;
     const existing = Parties.partyOf(player);
+    if (existing?.raid) {
+      // Our wording: no recording has a member open this with the party inside.
+      Shared.options(player, "Your party is in the Theatre of Blood.",
+        "Leave the party.", () => {
+          leaveParty(player);
+          openOverview(player);
+        },
+        "Stay in the party.", () => {});
+      return;
+    }
     const party = existing ?? Parties.create(player);
     const applied = Parties.applicationOf(player);
     if (applied && applied !== party) {
@@ -269,6 +375,11 @@ function promptNumber(player, title, maximum, apply) {
 /** Apply, withdraw, leave or (the leader) disband, by the viewer's rights. */
 function primaryAction(player, party) {
   const rights = party.rightsOf(player);
+  if (party.raid && party.has(player)) {
+    leaveParty(player);
+    openOverview(player);
+    return;
+  }
   if (rights === RIGHTS.LEADER) {
     const members = [...party.members];
     const applicants = [...party.applicants];
@@ -422,6 +533,11 @@ function clickInformation(event) {
     }
     if (member === player) {
       primaryAction(player, party);
+      return;
+    }
+    // While the raid runs, only a member who hasn't gone in can be removed.
+    if (party.raid?.isInside(member)) {
+      openInformation(player, party);
       return;
     }
     member.sendMessage("You have been removed from the party.");
@@ -601,6 +717,13 @@ function statementThenOverview(player, text) {
   ));
 }
 
+/** 231/409 t0: no party at login. Run after Raid.returnAfterLogout resolves a saved return. */
+function syncPartyOnLogin({ player }) {
+  if (!Parties.partyOf(player) && !Raid.raidOf(player)) {
+    player.getPacketSender().sendConfig(VARP.HAS_PARTY, -1);
+  }
+}
+
 function syncNoticeBoardFlag({ player }) {
   if (player.getAttribute(USED_NOTICE_BOARD_ATTRIBUTE)) {
     player.getPacketSender().sendVarbit(VARBIT.USED_NOTICE_BOARD, 1);
@@ -683,6 +806,10 @@ function useEntrance(event) {
     Shared.statement(player, `Your leader, ${Shared.partyDisplayName(party.leader)}, must go first.`);
     return true;
   }
+  // A league that locks bosses (Shattered Relics) refuses the way in, and says so.
+  const lock = { player, name: "Verzik Vitur", notify: true, locked: false };
+  Shared.api().emitCustomEvent("league:boss-locked", lock);
+  if (lock.locked) return true;
   if (!player.getAttribute(ATTR.WARNED)) {
     const { DialogueChainBuilder, StatementDialogue, ActionDialogue } = Shared.core();
     player.getDialogueManager().startDialogues(new DialogueChainBuilder().add(
@@ -718,14 +845,20 @@ function askAboutCrystals(player, party) {
     });
 }
 
+/** The entrance's questions can be answered late: only from Ver Sinhaza, by someone still in that party. */
+function mayStillEnter(player, party) {
+  return Shared.inVerSinhaza(player.getLocation()) && Parties.partyOf(player) === party && !party.raid?.isInside(player);
+}
+
 function enterTheatre(player, party) {
+  if (!mayStillEnter(player, party) || Entering.refused(player)) return;
   if (party.raid) {
     party.raid.enter(player);
     return;
   }
   Shared.options(player, `Is your party ready? Members: ${party.members.length}. Mode: ${Shared.MODES[party.mode].name}.`,
     "Yes, let's go!", () => {
-      if (party.raid || !party.isLeader(player)) return;
+      if (!mayStillEnter(player, party) || party.raid || !party.isLeader(player) || Entering.refused(player)) return;
       if (party.mode === "hard" && !party.members.every(Stats.canPlayHard)) {
         player.sendMessage(HARD_LOCKED);
         return;
@@ -735,9 +868,18 @@ function enterTheatre(player, party) {
     "Cancel.", () => {});
 }
 
-/** Logging out in Ver Sinhaza leaves the party too (the HUD and lists follow). */
+/**
+ * Logging out in Ver Sinhaza leaves the party too (the HUD and lists follow), and its raid if they never went in: they
+ * have no place in it to come back to, and it would never be empty. Inside, the raid sees the logout itself.
+ */
 function logoutFromLobby({ player }) {
-  if (Raid.raidOf(player)) return;
+  // A logout settles a deferred exit itself (below): a later login owes no second one.
+  deferredExits.delete(player);
+  const raid = Raid.raidOf(player);
+  if (raid) {
+    if (player.getArea?.() !== raid.area) raid.remove(player);
+    return;
+  }
   leaveParty(player);
   const applied = Parties.applicationOf(player);
   if (applied) {
@@ -756,8 +898,11 @@ module.exports = function registerTheatreLobby(api) {
   api.onNpcInteraction("Mysterious Stranger", { "Talk-to": talkToStranger });
   api.onZoneEnter(Shared.VER_SINHAZA, enterVerSinhaza);
   api.onZoneExit(Shared.VER_SINHAZA, leaveVerSinhaza);
+  api.onCustomEvent("gameframe:ready", showAfterPlay);
   api.onPlayerLogout(logoutFromLobby);
+  api.onCustomEvent("tob:let-go", letGo);
   api.onPlayerLogin(syncNoticeBoardFlag);
+  api.onPlayerLogin(loginWithDeferredExit);
   api.onServerStartup(announceActivity);
   Shared.onObject(api, Shared.OBJECT.NOTICE_BOARD, readNoticeBoard);
   Shared.onObject(api, Shared.OBJECT.ENTRANCE, useEntrance);
@@ -769,5 +914,5 @@ module.exports = function registerTheatreLobby(api) {
 Object.assign(module.exports, {
   ATTR, openOverview, openInformation, rowText, memberLine, clickListButton, clickInformation, resumeButton,
   LIST_ROW_UIDS, GROUPING_ACTIVITY, announceActivity,
-  useEntrance, refreshHud, leaveParty,
+  useEntrance, refreshHud, leaveParty, syncPartyOnLogin,
 });

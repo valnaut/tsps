@@ -79,6 +79,7 @@ function player(items = [], attrs = [], levels = {}) {
     getLocation: () => location,
     getArea: () => null,
     getPrivateArea: () => null,
+    getCombat: () => ({ getTarget: () => null, getAttacker: () => null }),
     getAsPlayer: () => p,
     moveTo: to => { location = to; p.moves.push([to.getX(), to.getY(), to.getZ()]); },
     getBanks: () => [],
@@ -320,7 +321,7 @@ test('lost ogre bow is reclaimable for coins, and never granted without them', (
   };
 
   const paid = questHarness();
-  const rich = dialoguePlayer([[I.COINS, 500]]);
+  const rich = dialoguePlayer([[I.COINS, 549]]);
   paid.quest.setStage(rich, 45);
   withConditions(paid.hooks, () => {
     const choice = variantFor(paid, rich);
@@ -329,7 +330,7 @@ test('lost ogre bow is reclaimable for coins, and never granted without them', (
     choose(rich, "Yes, I'll buy the bow.");
     advanceUntil(rich, () => rich.items.get(I.OGRE_BOW) === 1);
   });
-  assert.equal(rich.items.get(I.COINS) ?? 0, 0, 'reclaim costs the coins');
+  assert.ok((rich.items.get(I.COINS) ?? 0) < 50, 'reclaim costs 500 to 549 coins');
   assert.equal(rich.items.get(I.OGRE_BOW), 1);
   assert.equal(paid.quest.getStage(rich), 45, 'reclaim does not change quest progress');
 
@@ -497,6 +498,9 @@ test('post-quest hat trade grants one threshold hat and cooked chompy hand-in is
   assert.equal(p.items.get(I.COOKED_CHOMPY), 0, 'the cooked chompy is handed over');
 
   p.items.set(I.BLOATED_TOAD, 1);
+  // Rantz's clearing is his turf after the quest: the marsh by Castle Wars.
+  core.RegionManager.loadMapFiles(2392, 3044);
+  p.moveTo(new core.Location(2392, 3044, 0));
   h.hooks.onItemAction[0]({ player: p, itemId: I.BLOATED_TOAD, option: 'Drop', handled: false });
   tickTasks(h, 25);
   const postQuestChompy = h.spawned.at(-1);
@@ -543,7 +547,7 @@ test('full inventory cannot lose the bow, reclaim coins, a toad charge or a carc
   assert.equal(bow.items.get(I.OGRE_BOW), 1);
 
   const reclaimHarness = questHarness();
-  const reclaim = dialoguePlayer([[I.COINS, 500]]);
+  const reclaim = dialoguePlayer([[I.COINS, 549]]);
   reclaimHarness.quest.setStage(reclaim, 45);
   reclaim.inventoryFull = true;
   const playReclaim = () => {
@@ -557,7 +561,7 @@ test('full inventory cannot lose the bow, reclaim coins, a toad charge or a carc
     playReclaim();
     advanceUntil(reclaim, () => reclaim.messages.some(text => text.includes('empty inventory slot for the ogre bow')));
   });
-  assert.equal(reclaim.items.get(I.COINS), 500, 'coins are not charged when the bow cannot fit');
+  assert.equal(reclaim.items.get(I.COINS), 549, 'coins are not charged when the bow cannot fit');
   assert.equal(reclaim.items.get(I.OGRE_BOW) ?? 0, 0);
   reclaim.inventoryFull = false;
   reclaim.manager.reset();
@@ -565,7 +569,7 @@ test('full inventory cannot lose the bow, reclaim coins, a toad charge or a carc
     playReclaim();
     advanceUntil(reclaim, () => reclaim.items.get(I.OGRE_BOW) === 1);
   });
-  assert.equal(reclaim.items.get(I.COINS) ?? 0, 0);
+  assert.ok(reclaim.items.get(I.COINS) < 50);
 
   const toadHarness = questHarness();
   const toad = dialoguePlayer([[I.OGRE_BELLOWS_3_, 1]]);
@@ -677,6 +681,7 @@ test('swamp bubbles only accept an actual bellows item', () => {
   const bellows = { player: p, objectId: core.ObjectIdentifiers.SWAMP_BUBBLES, itemId: I.OGRE_BELLOWS, handled: false };
   h.hooks.onItemOnObject[0](bellows);
   assert.equal(bellows.handled, true);
+  tickTasks(h, 1);
   assert.equal(p.items.get(I.OGRE_BELLOWS_3_), 1);
 });
 

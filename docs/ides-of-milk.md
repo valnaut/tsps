@@ -61,7 +61,7 @@ so those rows were stale. The Wiki names more, built in `plugins/bosses/Brutus.p
 No rsprox capture of the post-quest or the Demonic fight was found (4153 is the quest route only), so these are the Wiki's
 numbers and texts:
 
-- Slayer experience on a Cows task is 116, twice his Hitpoints (the Slayer plugin gave 58): Brutus infobox "slayxp = 116",
+- Slayer experience on a Cows task is 116, twice his Hitpoints: Brutus infobox "slayxp = 116",
   and the generated `monsters-complete.json` has `slayer_xp` 116.0 for 15626 and 15627. Nothing says it differs during the
   quest, so it is not gated on it.
 - An item used on Brutus says "Brutus doesn't want that." and an empty bucket "You do not want to do that." (Brutus,
@@ -99,6 +99,20 @@ Brutus sessions (105358-105383) were compared with the plugin. Fixed from 105374
   Magic./Hitpoints./Prayer/Previous options...), then "Use the lamp to receive 1,000 <skill>
   experience?", then the "Your wish has been granted!" statement (1530-1543), instead of the
   stat-advance interface.
+
+The fight's length, printed with the kill count, runs from Brutus entering to the hit that kills him, not to the end of
+his death animation:
+
+- **Recorded:** nine recordings (rsprox 240/911370, 911371, 911373, 911374 and 911377; 241/911387, 911388, 911391 and
+  911393) hold 91 post-quest kills with their duration line. In all 91 the time runs from the tick he appears to the tick he
+  says "m-moo...", normally the one after the killing hit. In 240/911374 he appears at tick 164, is killed at 250 and says it
+  at 251: 0:52.20, 87 ticks. The timer here gives the same, because he shows on the client a tick after it starts. (Read in
+  the review of [#9354](https://github.com/RSPSApp/tsps/pull/9354).)
+- **The Wiki's talk page** for
+  [Brutus Speed-Trialist](https://oldschool.runescape.wiki/w/Talk:Brutus_Speed-Trialist?oldid=15135726) times the kills that
+  way too: 1.2 seconds with a halberd's special, 1.8 with one big hit. The task needs less than 2.
+- **Order:** the kill count, then the duration, then the tasks the kill finished, all in the same tick (240/911371, tick
+  3459).
 
 Respawn timing: the captures show 35 ticks from the kill-count message to the next bull and 12
 from a ring, against the Wiki's 36 and 13. Those may count from different ticks, so the Wiki's

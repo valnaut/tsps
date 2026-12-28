@@ -5,6 +5,7 @@
  * (rsprox local capture 106000, ticks 25976-26214).
  */
 
+const { settleAtShutdown } = require("../QuestShutdown");
 const OBJECTS = {
   rareFlowers: 5006,
   caveEntrance: 5007,
@@ -32,17 +33,21 @@ const SLIDING = [1461, 1462, 1462, 1462, 1462, 1462, 1462];
 const JUMPING = [1467, 1467, 1467, 1467, 1467, 1467, 1467];
 
 const BUSY_VARBIT = 12393;
+/** The step speed Player.setTemporaryMovementType takes for a walk. */
+const WALKING = 1;
 const SLED_XP = 25;
 const AGILITY_REQUIREMENT = 28;
 
-const SOUND = { start: 1868, startLonger: 1863, loop: 1866, jump: 1865, stop: 1869 };
+const SOUND = { start: 1868, startLonger: 1863, loop: 1866, jump: 1865, stop: 1869, remove: 2238 };
 
 const moveTo = (x, y, height) => ["moveTo", x, y, height, 20, 50];
 const lookAt = (x, y, height) => ["lookAt", x, y, height, 50, 50];
 
 /**
  * Both slides, tick by tick: `path[t]` is where the player is on tick t, `events[t]` what
- * happens on it. `faceTick` turns the player back up the slope and `endTick` gets them up.
+ * happens on it. The ticks in `walkTicks` cover their two tiles at walking speed, the others at a
+ * run. `faceTick` turns the player back to the slope they clicked
+ * (rsprox 243/923733 t2018, 243/923509 t5921 and t5974) and `endTick` gets them up.
  */
 const RIDES = [
   {
@@ -61,8 +66,8 @@ const RIDES = [
       16: { stance: SLIDING, cameraReset: true, sound: [SOUND.stop, 1, 0] },
       18: { say: "That was quite a ride!" },
     },
+    walkTicks: [0],
     faceTick: 19,
-    face: [2772, 3835],
     endTick: 18,
   },
   {
@@ -81,8 +86,8 @@ const RIDES = [
       26: { sound: [SOUND.stop, 1, 30] },
       28: { cameraReset: true },
     },
+    walkTicks: [0, 26],
     faceTick: 27,
-    face: [2786, 3771],
     endTick: 28,
   },
 ];
@@ -136,6 +141,26 @@ module.exports = function attachMountain(api, { quest, slopeStage, flowerStage }
   /** Leaving the mountain gets the player off the sled; logging out there does not. */
   function leftMountain(player, logout) {
     if (logout || !player.isPlayer?.() || riding.has(player) || !sitting(player)) return;
+    getOffSled(player);
+  }
+
+  const onMountain = (at) => at.getZ() === 0 && at.getX() >= MOUNTAIN.minX && at.getX() <= MOUNTAIN.maxX
+    && at.getY() >= MOUNTAIN.minY && at.getY() <= MOUNTAIN.maxY;
+
+  /**
+   * A teleport away takes the sled off with a line and a sound, on landing and before the teleport's
+   * own message. Recorded for the games necklace (rsprox.com 6a2e12566b9e46298af1fce846130f3c tick 3969,
+   * 8fa6a7185b82467daaa48024ce01b99b tick 2037); by inference shown on every spell, jewellery, tablet,
+   * scroll, home and minigame teleport. Silent on forced moves, death, logout, a sled that is only
+   * carried, and the tunnel (b42dff9d4d424090bf7645134461ba64 tick 2279,
+   * 78796958eaa94c7f876c99f2734fd7cf tick 6030, 0fa27169aa2042b38b4e7adc9fb0ff7b tick 26168).
+   */
+  function teleportedAway({ player, from, to }) {
+    if (!from || !to || !onMountain(from) || onMountain(to) || riding.has(player) || !sitting(player)) return;
+    if (player.getInventory().getFreeSlots() > 0) {
+      player.sendMessage("You remove the sled.");
+      player.getPacketSender().sendSoundEffect(SOUND.remove, 1, 0, 0);
+    }
     getOffSled(player);
   }
 
@@ -195,7 +220,7 @@ module.exports = function attachMountain(api, { quest, slopeStage, flowerStage }
     setStance(player, sitting(player) ? SITTING : null);
   }
 
-  /** A ride cut short (logout, death): the player ends where it would have put them. */
+  /** A ride cut short (logout, server stop, death): the player ends where it would have put them. */
   function abandonRide(player) {
     const ride = riding.get(player);
     if (!ride) return;
@@ -210,13 +235,19 @@ module.exports = function attachMountain(api, { quest, slopeStage, flowerStage }
     const tick = ride.tick++;
     if (tick === 1) player.getPacketSender().sendVarbit(BUSY_VARBIT, 1);
     if (route.path[tick]) advance(player, route.path[tick]);
+    if (route.walkTicks.includes(tick)) player.setTemporaryMovementType(WALKING);
     if (route.events[tick]) apply(player, route.events[tick]);
-    if (tick === route.faceTick) player.setPositionToFace(new Location(route.face[0], route.face[1], 0));
+    if (tick === route.faceTick) player.setPositionToFace(ride.slope);
     if (tick === route.endTick) finishRide(player);
   }
 
-  function startRide(player, route) {
-    const ride = { route, tick: 0, task: null };
+  /**
+   * The sled sets off in the tick the click acts on, which is the one after walking up to the slope,
+   * and without the turn to the slope a click brings (rsprox.com 8fa6a7185b82467daaa48024ce01b99b
+   * tick 1999, 78796958eaa94c7f876c99f2734fd7cf ticks 5902 and 5947).
+   */
+  function startRide(player, route, clicked) {
+    const ride = { route, slope: new Location(clicked.x, clicked.y, 0), tick: 0, task: null };
     riding.set(player, ride);
     player.getMovementQueue().reset();
     player.getMovementQueue().setBlockMovement(true);
@@ -236,13 +267,15 @@ module.exports = function attachMountain(api, { quest, slopeStage, flowerStage }
           this.stop();
           TaskManager.submit(new api.core.CountdownTask({}, route.faceTick - route.endTick, () => {
             if (player.isRegistered?.() === false || riding.has(player)) return;
-            player.setPositionToFace(new Location(route.face[0], route.face[1], 0));
+            player.setPositionToFace(ride.slope);
           }));
         }
       }
     }
     ride.task = new SledTask();
     TaskManager.submit(ride.task);
+    player.setPositionToFace(null);
+    rideTick(player, ride);
   }
 
   function slide(event) {
@@ -260,7 +293,7 @@ module.exports = function attachMountain(api, { quest, slopeStage, flowerStage }
       player.sendMessage(`You need an Agility level of ${AGILITY_REQUIREMENT} to slide down the slope.`);
       return true;
     }
-    startRide(player, route);
+    startRide(player, route, location);
     return true;
   }
 
@@ -299,9 +332,11 @@ module.exports = function attachMountain(api, { quest, slopeStage, flowerStage }
   api.registerArea(new TrollweissMountain([new Boundary(MOUNTAIN.minX, MOUNTAIN.maxX, MOUNTAIN.minY, MOUNTAIN.maxY, 0)]));
   api.onObjectInteraction(handleObjectInteraction);
   api.onItemAction("Sled", { Ride: ride });
+  api.onCustomEvent("teleport:landed", teleportedAway);
   api.onCustomEvent("equipment:changed", syncStance);
   api.onPlayerLogin(syncStance);
   api.onPlayerLogout(({ player }) => player && abandonRide(player));
+  settleAtShutdown(api, abandonRide);
   api.onCustomEvent("player:died", ({ player }) => player && abandonRide(player));
   api.onCanUnequip(blockWhileRiding);
 };

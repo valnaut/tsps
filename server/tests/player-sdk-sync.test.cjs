@@ -1,6 +1,6 @@
 // Run after `yarn build`: node --test tests/player-sdk-sync.test.cjs
 //
-// The mirror's scene (plugins/player-sdk/Scene.PlayerSdk.js, decoding with the client's decoders ported in Sync.PlayerSdk.js) against
+// The mirror's scene (plugins/player-sdk/client/mirror/Scene.PlayerSdk.js, decoding with the client's decoders ported in Sync.PlayerSdk.js) against
 // the REAL server: real players and NPCs in a real world, the session's real per-tick flush (PlayerSession.flushClient and its
 // encoders), and the scene the mirror decodes from those frames has to be what the server holds. Also the tap stream: a tap that
 // joins a connected client's session mid-stream is sent a stream of its own, and the connection's frames are untouched.
@@ -17,8 +17,8 @@ const { BotPlayerSession } = require("../dist/net/BotPlayerSession");
 const { TaskManager } = require("../dist/game/task/TaskManager");
 const { RegionManager } = require("../dist/game/collision/RegionManager");
 const { AreaManager } = require("../dist/game/model/areas/AreaManager");
-const ClientView = require("../plugins/player-sdk/ClientView.PlayerSdk");
-const Scene = require("../plugins/player-sdk/Scene.PlayerSdk");
+const ClientView = require("../plugins/player-sdk/client/mirror/ClientView.PlayerSdk");
+const Scene = require("../plugins/player-sdk/client/mirror/Scene.PlayerSdk");
 
 const AT = { x: 3222, y: 3230 }; // Lumbridge, open ground east of the castle
 let core;
@@ -97,6 +97,178 @@ test("a watched bot's scene is what the server holds: its own tile, the players 
   } finally {
     if (npc?.isRegistered?.()) PM.removeNpc(npc);
   }
+});
+
+test("the Quest Helper snapshot says who an NPC faces: itself, an NPC in it, and nobody it leaves out", () => {
+  const { PlayerSDK } = require("../plugins/player-sdk/runtime/Sdk.PlayerSdk");
+  const me = player(0);
+  const other = player(2, 1);
+  const man = (dx, dy) => PM.spawnNpc({ id: 3106, x: AT.x + dx, y: AT.y + dy, z: 0, wanderRadius: 0 }, "PlayerSdkSyncTest");
+  const npc = man(-2, 2), second = man(-3, 2), far = man(-12, 2);
+  try {
+    ClientView.track(me, core.World);
+    const sdk = new PlayerSDK({ core, username: me.getUsername(), owner: me });
+    const faces = (target) => {
+      npc.setMobileInteraction(target);
+      tick(2);
+      return sdk.client.read.getQuestHelperSnapshot({ radius: 8 }).npcs.find((n) => n.index === npc.getIndex()).interactingIndex;
+    };
+    assert.equal(faces(me), 0x10000 + me.getIndex(), "this player, as the bridge encodes one");
+    assert.equal(faces(second), second.getIndex(), "an NPC in the snapshot");
+    // The bridge refuses the whole snapshot when it names an actor that is not in it.
+    assert.equal(faces(other), -1, "the snapshot holds no other player");
+    assert.equal(faces(far), -1, "an NPC out of its radius");
+    assert.equal(faces(null), -1);
+  } finally {
+    for (const n of [npc, second, far]) PM.removeNpc(n);
+    tick();
+  }
+});
+
+test("an idle bot is not re-synced every tick; anything that happens near it is sent the tick it happens", () => {
+  const me = player(-30, 20);
+  const other = player(-28, 20);
+  const npc = PM.spawnNpc({ id: 3106, x: AT.x - 32, y: AT.y + 22, z: 0, wanderRadius: 0 }, "PlayerSdkSyncTest");
+  try {
+    // Counted on the mirror's stream: a second tap added later would get a stream of its own, which is always flushed.
+    let syncs = 0;
+    me.getSession().addFrameTap((frame) => { if (frame[0] === Scene.OP.PLAYER_SYNC) syncs++; });
+    const view = ClientView.track(me, core.World);
+    tick(3);
+    syncs = 0;
+    tick(9);
+    // BOT_IDLE_FLUSH_STRIDE (3 by default): nothing moved, so one sync in three ticks.
+    assert.ok(syncs <= 4, `an idle bot is synced ${syncs} times in 9 ticks`);
+    assert.ok(syncs >= 3, `it is still synced every third tick (${syncs} in 9)`);
+
+    for (let t = 0; t < 3; t++) {
+      other.performAnimation(new core.Animation(422 + t));
+      tick();
+      assert.equal(view.scene.players.get(other.getIndex())?.anim?.id, 422 + t, `a nearby animation is seen at once (tick ${t})`);
+    }
+    for (let t = 0; t < 3; t++) {
+      npc.performAnimation(new core.Animation(423 + t));
+      tick();
+      assert.equal(view.scene.npcs.get(npc.getIndex())?.anim?.id, 423 + t, `an NPC's animation is seen at once (tick ${t})`);
+    }
+    other.getMovementQueue().reset?.();
+    other.moveTo?.(new core.Location(AT.x - 26, AT.y + 21, 0));
+    tick();
+    assert.deepEqual(sceneTile(view.scene.players.get(other.getIndex())), tileOf(other), "a nearby player's move is seen at once");
+    me.moveTo?.(new core.Location(AT.x - 31, AT.y + 19, 0));
+    tick();
+    assert.deepEqual(sceneTile(view.scene.players.get(me.getIndex())), tileOf(me), "its own move is seen at once");
+  } finally {
+    if (npc?.isRegistered?.()) PM.removeNpc(npc);
+  }
+});
+
+test("an idle bot whose mirror restarted (a stream of its own) is skipped too, and its mirror keeps decoding", () => {
+  const failures = [];
+  const warn = console.warn;
+  console.warn = (...args) => { if (/frame tap failed/.test(String(args[0]))) failures.push(String(args[1]?.message ?? args[1])); else warn(...args); };
+  try {
+    const me = player(-30, 60);
+    const other = player(-28, 60);
+    let syncs = 0;
+    me.getSession().addFrameTap((frame) => { if (frame[0] === Scene.OP.PLAYER_SYNC) syncs++; });
+    const view = ClientView.track(me, core.World);
+    tick(3);
+    // Its mirror loses its place and asks for a stream of its own (PlayerSession.restartTapStream), as live mirrors sometimes do.
+    view.scene.sync = Scene.newScene().sync;
+    me.getMovementQueue().reset?.();
+    me.getMovementQueue().requestWalk?.(new core.Location(me.getLocation().getX() + 1, me.getLocation().getY(), 0), false);
+    tick(4);
+    assert.equal(failures.length, 1, "it lost its place once");
+    tick(3);
+    syncs = 0;
+    tick(9);
+    assert.ok(syncs <= 4, `an idle bot with its own stream is synced ${syncs} times in 9 ticks`);
+    other.performAnimation(new core.Animation(424));
+    tick();
+    assert.equal(view.scene.players.get(other.getIndex())?.anim?.id, 424, "a nearby animation is seen at once");
+    other.getMovementQueue().reset?.();
+    other.moveTo?.(new core.Location(AT.x - 27, AT.y + 61, 0));
+    tick();
+    assert.deepEqual(sceneTile(view.scene.players.get(other.getIndex())), tileOf(other), "a nearby move is seen at once");
+    tick(9);
+    assert.equal(failures.length, 1, "no more failures on its own stream");
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test("an idle bot sees a player swap at once: one leaves and another arrives on the same tick", () => {
+  const me = player(-30, 40);
+  const leaving = player(-28, 40);
+  const arriving = player(-300, 40);
+  const view = ClientView.track(me, core.World);
+  tick(4);
+  for (let t = 0; t < 3; t++) {
+    const [gone, come] = t % 2 === 0 ? [leaving, arriving] : [arriving, leaving];
+    gone.moveTo?.(new core.Location(AT.x - 300, AT.y + 40 + t, 0));
+    come.moveTo?.(new core.Location(AT.x - 28, AT.y + 41 + t, 0));
+    tick();
+    assert.equal(view.scene.players.has(come.getIndex()), true, `the arrival is in the scene (swap ${t})`);
+    assert.equal(view.scene.players.has(gone.getIndex()), false, `the leaver is gone from the scene (swap ${t})`);
+  }
+});
+
+test("an idle bot sees an NPC swap, an NPC's options and its head icon change at once, wherever they fall in the stride (review #9195)", () => {
+  const me = player(-30, 80);
+  const view = ClientView.track(me, core.World);
+  const spawn = (dy) => PM.spawnNpc({ id: 3106, x: AT.x - 32, y: AT.y + 80 + dy, z: 0, wanderRadius: 0 }, "PlayerSdkSyncTest");
+  let npc = spawn(2);
+  try {
+    tick(4);
+    for (let t = 0; t < 3; t++) {
+      // One NPC is removed and another arrives on the same tick: as many NPCs in view as before.
+      const gone = npc;
+      PM.removeNpc(gone);
+      npc = spawn(t % 2 === 0 ? 3 : 2);
+      tick();
+      assert.equal(view.scene.npcs.has(npc.getIndex()), true, `the arrival is in the scene (swap ${t})`);
+      if (gone.getIndex() !== npc.getIndex()) assert.equal(view.scene.npcs.has(gone.getIndex()), false, `the removed NPC is gone (swap ${t})`);
+      assert.deepEqual(sceneTile(view.scene.npcs.get(npc.getIndex())), tileOf(npc), `the scene has the new NPC's tile (swap ${t})`);
+    }
+    for (let t = 0; t < 3; t++) {
+      const mask = [0x01, 0x1f, 0x03][t];
+      npc.setEnabledOps(mask);
+      tick();
+      assert.equal(view.scene.npcs.get(npc.getIndex())?.enabledOps, mask, `its options change at once (tick ${t})`);
+    }
+    for (let t = 0; t < 3; t++) {
+      const before = JSON.stringify(view.scene.npcs.get(npc.getIndex())?.headIcons ?? null);
+      npc.setHeadIcon(t % 2 === 0 ? 1 : 2);
+      tick();
+      assert.notEqual(JSON.stringify(view.scene.npcs.get(npc.getIndex())?.headIcons ?? null), before, `its head icon changes at once (tick ${t})`);
+    }
+    for (let t = 0; t < 3; t++) {
+      npc.showHeadbar(81, { fill: 10 * (t + 1) });
+      tick();
+      assert.equal(view.scene.npcs.get(npc.getIndex())?.bars?.get(81)?.to, 10 * (t + 1), `a meter shown over it is seen at once (tick ${t})`);
+    }
+  } finally {
+    if (npc?.isRegistered?.()) PM.removeNpc(npc);
+  }
+});
+
+test("a dialogue click goes to the chatbox's modal, not to another interface in the chatbox (Tutorial Island's hint, 263)", () => {
+  const Messages = require("../plugins/player-sdk/client/write/Messages.PlayerSdk");
+  const me = player(-20, -20);
+  const view = ClientView.track(me, core.World);
+  tick();
+  // Tutorial Island keeps its hint box in the chatbox (162:567) under the dialogue (the modal, 162:568).
+  me.getPacketSender().sendSubInterface((162 << 16) | 567, 263, 1);
+  let picked = null;
+  core.MultiChatboxPrompt.showPrompt("PlayerSdkSyncTest", me, "Skip tutorial island?", ["Yes, skip", () => { picked = "yes"; }, "No, continue", () => { picked = "no"; }]);
+  tick();
+  assert.equal(view.widgets.mounts.get(263)?.targetUid, (162 << 16) | 567, "the hint is mounted first");
+  const choose = Messages.chooseDialogueOption(core, me, 0);
+  assert.deepEqual(choose, { type: "dialogue_continue", widgetId: core.MultiChatboxPrompt.OPTIONS_WIDGET_ID, childIndex: 1 }, "option 1 of the prompt");
+  assert.equal(Messages.continueDialogue(me).widgetId >>> 16, 219, "a continue goes to the dialogue too");
+  assert.equal(core.MultiChatboxPrompt.handleInterfaceActionClick({ player: me, buttonId: choose.widgetId, groupId: choose.widgetId >>> 16, slot: choose.childIndex, action: 0 }), true);
+  assert.equal(picked, "yes");
 });
 
 test("a loc added near the client is in its scene's locs, and a removed one is noted removed", () => {
@@ -199,6 +371,10 @@ test("a mirror that loses its place in the stream starts again from a fresh one,
     const view = ClientView.track(me, core.World);
     tick(2);
     view.scene.sync = Scene.newScene().sync; // its decoders forget where they were: the next sync cannot be read
+    // It walks a tile, so the next syncs carry a move the forgotten decoders cannot place (an idle bot is synced every
+    // BOT_IDLE_FLUSH_STRIDE ticks, and a sync with nothing in it can happen to decode even from a fresh start).
+    me.getMovementQueue().reset?.();
+    me.getMovementQueue().requestWalk?.(new core.Location(me.getLocation().getX() + 1, me.getLocation().getY(), 0), false);
     tick(4);
     assert.equal(failures.length, 1, "one failure, logged once");
     assert.deepEqual(sceneTile(view.scene.players.get(me.getIndex())), tileOf(me), "the scene is back");
@@ -362,7 +538,7 @@ test("a scene's changed locs do not outlive it: the client loads a new scene fro
 test("routes are planned on the client's map: the world's changes in its scene, the cache map beyond it", () => {
   const { GameObject } = require("../dist/game/entity/impl/object/GameObject");
   const { ObjectManager } = require("../dist/game/entity/impl/object/ObjectManager");
-  const { flagsFor } = require("../plugins/player-sdk/ClientCollision.PlayerSdk");
+  const { flagsFor } = require("../plugins/player-sdk/client/mirror/ClientCollision.PlayerSdk");
   const me = player(5, 5);
   ClientView.track(me, core.World);
   tick(2);
@@ -414,7 +590,7 @@ function solidMapObjectNear(x0, y0) {
 
 test("a map object hidden for one player is gone from that player's routes only", () => {
   const { ObjectManager } = require("../dist/game/entity/impl/object/ObjectManager");
-  const { flagsFor } = require("../plugins/player-sdk/ClientCollision.PlayerSdk");
+  const { flagsFor } = require("../plugins/player-sdk/client/mirror/ClientCollision.PlayerSdk");
   const me = player(1, -3);
   const other = player(-1, -3);
   ClientView.track(me, core.World);
@@ -446,7 +622,7 @@ test("a map object hidden for one player is gone from that player's routes only"
 test("an object shown only to its owner is in the owner's routes only", () => {
   const { GameObject } = require("../dist/game/entity/impl/object/GameObject");
   const { ObjectManager } = require("../dist/game/entity/impl/object/ObjectManager");
-  const { flagsFor } = require("../plugins/player-sdk/ClientCollision.PlayerSdk");
+  const { flagsFor } = require("../plugins/player-sdk/client/mirror/ClientCollision.PlayerSdk");
   const me = player(2, -5);
   const other = player(-2, -5);
   ClientView.track(me, core.World);
@@ -477,7 +653,7 @@ test("an owner's object takes the place of the map's on the same tile, for the o
   const { GameObject } = require("../dist/game/entity/impl/object/GameObject");
   const { ObjectDefinition } = require("../dist/game/definition/ObjectDefinition");
   const { ObjectManager } = require("../dist/game/entity/impl/object/ObjectManager");
-  const { flagsFor } = require("../plugins/player-sdk/ClientCollision.PlayerSdk");
+  const { flagsFor } = require("../plugins/player-sdk/client/mirror/ClientCollision.PlayerSdk");
   const me = player(1, -3);
   const other = player(-1, -3);
   ClientView.track(me, core.World);
@@ -507,7 +683,7 @@ test("in an instance the route's collision is the instance's as its client build
   const { GameObject } = require("../dist/game/entity/impl/object/GameObject");
   const { ObjectManager } = require("../dist/game/entity/impl/object/ObjectManager");
   const { TemplatedInstanceArea } = require("../dist/game/model/areas/impl/TemplatedInstanceArea");
-  const { flagsFor } = require("../plugins/player-sdk/ClientCollision.PlayerSdk");
+  const { flagsFor } = require("../plugins/player-sdk/client/mirror/ClientCollision.PlayerSdk");
   const SIZE = 4; // chunks
   const area = new TemplatedInstanceArea(SIZE, SIZE);
   // Lumbridge castle's chunks, some turned, so the palette's rotation is part of the check.
@@ -574,6 +750,47 @@ test("in an instance the route's collision is the instance's as its client build
     tick(2);
     area.destroy();
   }
+});
+
+test("in an instance that is one straight copy of the map, routes go on past the scene over that map; in a patchwork they stop there", () => {
+  const { TemplatedInstanceArea } = require("../dist/game/model/areas/impl/TemplatedInstanceArea");
+  const { flagsFor, sceneBase } = require("../plugins/player-sdk/client/mirror/ClientCollision.PlayerSdk");
+  const SIZE = 6; // chunks
+  const SCENE = 104;
+  const from = { x: 3200, y: 3200 };
+  const beyond = (turned) => {
+    const area = new TemplatedInstanceArea(SIZE, SIZE);
+    for (let x = 0; x < SIZE; x++) {
+      for (let y = 0; y < SIZE; y++) area.setChunk(0, x, y, { sourceChunkX: (from.x >> 3) + x, sourceChunkY: (from.y >> 3) + y, sourcePlane: 0, rotation: turned && x === 0 && y === 0 ? 1 : 0 });
+    }
+    const me = player(0, 0);
+    try {
+      me.setLocation(area.tile(24, 24, 0));
+      me.setArea(area);
+      ClientView.track(me, core.World);
+      tick(3);
+      const flags = flagsFor(me);
+      const { baseX, baseY } = sceneBase(me);
+      const shift = { x: area.getBaseX() - from.x, y: area.getBaseY() - from.y };
+      let same = 0;
+      let all = 0;
+      for (let y = baseY; y < baseY + SCENE; y++) {
+        const x = baseX - 1;
+        all++;
+        if (flags(x, y, 0) === RegionManager.getMapClipping(x - shift.x, y - shift.y, 0)) same++;
+      }
+      return { same, all };
+    } finally {
+      me.setLocation(new core.Location(AT.x, AT.y, 0));
+      me.setArea(AreaManager.get(me.getLocation()));
+      tick(2);
+      area.destroy();
+    }
+  };
+  const straight = beyond(false);
+  assert.equal(straight.same, straight.all, "the map goes on");
+  const patchwork = beyond(true);
+  assert.ok(patchwork.same < patchwork.all, "nothing is known past a patchwork's scene");
 });
 
 test("the map-only clipping is right across a region edge: an object spanning two regions moves no flag onto the wrapped tile", () => {
@@ -656,4 +873,152 @@ test("chat a client is sent as a raw frame reaches the mirror: friends chat, cla
     { type: "private", from: "Friend", channel: undefined, text: "hi there" },
     { type: "game", from: null, channel: undefined, text: "Welcome to the game." },
   ], "each line once: a raw frame decoded, a sender's line recorded once (not again from its frame)");
+});
+
+test("another meter over an NPC than its health is read apart from it", () => {
+  const { PlayerSDK } = require("../plugins/player-sdk/runtime/Sdk.PlayerSdk");
+  const me = player(0);
+  const npc = PM.spawnNpc({ id: 3106, x: AT.x - 2, y: AT.y + 2, z: 0, wanderRadius: 0 }, "PlayerSdkSyncTest");
+  try {
+    ClientView.track(me, core.World);
+    const sdk = new PlayerSDK({ core, username: me.getUsername(), owner: me });
+    tick(2);
+    const most = npc.getHitpoints();
+    npc.getCombat().getHitQueue().addPendingDamage([new core.HitDamage(Math.floor(most / 2), core.HitMask.RED)]);
+    tick(2);
+    const seen = () => sdk.client.read.getNearbyNpcs({ radius: 10 }).find(({ index }) => index === npc.getIndex());
+    const health = seen().hitpoints;
+    assert.ok(health < most && health > 0, `its health after a hit: ${health}`);
+    npc.showHeadbar(81, { fill: 100 });
+    tick(2);
+    assert.equal(seen().hitpoints, health, "a countdown is not its health");
+    assert.equal(seen().bars.find(({ id }) => id === 81)?.percent, 100);
+  } finally {
+    PM.removeNpc(npc);
+  }
+});
+
+test("a meter is read as the client draws it: filling evenly, then gone; and it is no hitpoints before the first hit either", () => {
+  const { PlayerSDK } = require("../plugins/player-sdk/runtime/Sdk.PlayerSdk");
+  const me = player(0);
+  const npc = PM.spawnNpc({ id: 3106, x: AT.x - 2, y: AT.y + 2, z: 0, wanderRadius: 0 }, "PlayerSdkSyncTest");
+  try {
+    const { scene } = ClientView.track(me, core.World);
+    scene.healthBarOf.clear(); // nobody has hit one yet
+    const sdk = new PlayerSDK({ core, username: me.getUsername(), owner: me });
+    tick(2);
+    const seen = () => sdk.client.read.getNearbyNpcs({ radius: 10 }).find(({ index }) => index === npc.getIndex());
+    const charge = () => seen().bars.find(({ id }) => id === 81)?.percent;
+    const most = npc.getHitpoints();
+    // The Doom of Mokhaiotl's charge: 0 to 100% in 390 client cycles, 13 ticks.
+    npc.showHeadbar(81, { fill: 0, endFill: 100, duration: 390 });
+    const percents = [];
+    for (let t = 0; t < 20; t++) {
+      tick();
+      percents.push(charge());
+      assert.deepEqual([seen().hitpoints, seen().dying ?? false], [most, false], `unhurt (tick ${t})`);
+    }
+    const first = percents.indexOf(0);
+    assert.ok(first === 0 || first === 1, JSON.stringify(percents));
+    assert.deepEqual(percents.slice(first, first + 14), Array.from({ length: 14 }, (_, t) => Math.round((100 * t) / 13)));
+    assert.equal(percents.at(-1), undefined, "gone soon after it is full");
+  } finally {
+    PM.removeNpc(npc);
+  }
+});
+
+test("a projectile says whom it flies at: a player, an NPC, or nobody for a tile", () => {
+  const { PlayerSDK } = require("../plugins/player-sdk/runtime/Sdk.PlayerSdk");
+  const me = player(0);
+  const other = player(1);
+  const npc = PM.spawnNpc({ id: 3106, x: AT.x - 2, y: AT.y + 2, z: 0, wanderRadius: 0 }, "PlayerSdkSyncTest");
+  try {
+    ClientView.track(me, core.World);
+    const sdk = new PlayerSDK({ core, username: me.getUsername(), owner: me });
+    tick(2);
+    const byIndex = (actor, sign) => sign * (actor.getIndex() + 1);
+    for (const at of [other, npc, byIndex(other, -1), byIndex(npc, 1), null]) me.getPacketSender().sendProjectile(me.getLocation(), npc.getLocation(), 0, 60, 27, 40, 30, at, 0);
+    const [player1, npc1, player2, npc2, tile] = sdk.client.read.getProjectiles().slice(-5).map(({ target }) => target);
+    assert.deepEqual([player1, player2], Array(2).fill({ index: other.getIndex(), player: true }));
+    assert.deepEqual([npc1, npc2], Array(2).fill({ index: npc.getIndex(), player: false }));
+    assert.equal(tile, null);
+  } finally {
+    PM.removeNpc(npc);
+  }
+});
+
+test("a graphic drawn on another player is read with them", () => {
+  const { PlayerSDK } = require("../plugins/player-sdk/runtime/Sdk.PlayerSdk");
+  const { Graphic } = require("../dist/game/model/Graphic");
+  const me = player(0);
+  const other = player(1);
+  ClientView.track(me, core.World);
+  const sdk = new PlayerSDK({ core, username: me.getUsername(), owner: me });
+  tick(2);
+  other.performGraphic(new Graphic(369));
+  tick(1);
+  const seen = sdk.client.read.getNearbyPlayers({ radius: 10 }).find(({ index }) => index === other.getIndex());
+  assert.ok(seen.graphics.some(({ id }) => id === 369), JSON.stringify(seen.graphics));
+});
+
+test("a gate in an instance is a door to that player's routes while their client has it, and none once it was taken away", () => {
+  const { TemplatedInstanceArea } = require("../dist/game/model/areas/impl/TemplatedInstanceArea");
+  const { GameObject } = require("../dist/game/entity/impl/object/GameObject");
+  const { PlayerSDK } = require("../plugins/player-sdk/runtime/Sdk.PlayerSdk");
+  const SIZE = 8; // chunks
+  const from = { x: 3200, y: 3264 }; // the farms north-east of Lumbridge
+  const area = new TemplatedInstanceArea(SIZE, SIZE);
+  for (let x = 0; x < SIZE; x++) {
+    for (let y = 0; y < SIZE; y++) area.setChunk(0, x, y, { sourceChunkX: (from.x >> 3) + x, sourceChunkY: (from.y >> 3) + y, sourcePlane: 0, rotation: 0 });
+  }
+  const me = player(0, 0);
+  try {
+    me.setLocation(area.tile(32, 32, 0));
+    me.setArea(area);
+    ClientView.track(me, core.World);
+    const sdk = new PlayerSDK({ core, username: me.getUsername(), owner: me });
+    tick(3);
+    const gates = [];
+    for (let x = 0; x < SIZE * 8; x++) {
+      for (let y = 0; y < SIZE * 8; y++) {
+        const at = area.tile(x, y, 0);
+        gates.push(...sdk._doorsAt(me, at.getX(), at.getY(), 0).filter(({ name, option }) => name === "Gate" && option === "Open"));
+      }
+    }
+    assert.ok(gates.length, "the copied map's gates");
+    const [gate] = gates;
+    const loc = RegionManager.mapObjectsAt(gate.x - area.getBaseX() + from.x, gate.y - area.getBaseY() + from.y, 0).find((object) => object.getId() === gate.id);
+    me.getPacketSender().sendObjectRemoval(new GameObject(gate.id, new core.Location(gate.x, gate.y, 0), loc.getType(), loc.getFace(), area));
+    tick(1);
+    assert.deepEqual(sdk._doorsAt(me, gate.x, gate.y, 0), [], "the client has no gate there any more");
+  } finally {
+    me.setLocation(new core.Location(AT.x, AT.y, 0));
+    me.setArea(AreaManager.get(me.getLocation()));
+    tick(2);
+    area.destroy();
+  }
+});
+
+test("in a private area drawn from the map the scene moves with the player, with no rebuild sent", () => {
+  const { PrivateArea } = require("../dist/game/model/areas/impl/PrivateArea");
+  const { sceneBase } = require("../plugins/player-sdk/client/mirror/ClientCollision.PlayerSdk");
+  const { Boundary } = require("../dist/game/model/Boundary");
+  const area = new (class extends PrivateArea {})([new Boundary(AT.x - 64, AT.x + 128, AT.y - 64, AT.y + 64, 0)]);
+  const me = player(0, 0);
+  try {
+    ClientView.track(me, core.World);
+    tick(2);
+    me.setArea(area);
+    tick(1);
+    const before = sceneBase(me);
+    me.setLocation(new core.Location(AT.x + 48, AT.y, 0));
+    tick(2);
+    const { scene } = ClientView.track(me, core.World);
+    assert.notEqual(scene.baseX, before.baseX, "the scene moved");
+    assert.deepEqual(sceneBase(me), { baseX: scene.baseX, baseY: scene.baseY });
+  } finally {
+    me.setLocation(new core.Location(AT.x, AT.y, 0));
+    me.setArea(AreaManager.get(me.getLocation()));
+    tick(2);
+  }
 });

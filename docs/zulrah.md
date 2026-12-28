@@ -23,7 +23,8 @@ It is one plugin, `server/plugins/bosses/Zulrah.plugin.js`, which delegates to t
 | `Rotations.Zulrah.js` | The four rotations as data, and the order phases come in. |
 | `Fight.Zulrah.js` | One player's fight: the shrine, Zulrah rising, its attacks, the tail, the dives. |
 | `Hazards.Zulrah.js` | Venom clouds, snakelings and the snakelings' attacks. |
-| `Shrine.*` | The boat, the teleport scrolls, kills and loot, the damage cap, deaths and Zul-Gwenwynig's retrieval interface. |
+| `Shrine.*` | The boat, the teleport scrolls, kills and loot, the damage cap. |
+| `Retrieval.*` | What Zul-Gwenwynig holds after a death, on the [shared retrieval service](gravestones.md#item-retrieval-services). |
 | `Resurrection.Zulrah.js` | The Elite Western Provinces Diary's daily safe resurrection during an active fight. |
 | `Commands.*` | Developer commands. |
 
@@ -78,6 +79,7 @@ The server resolves both per player, so the options are handled by name.
 - In rotations 1 and 2, the first swing never reaches (2274, 3077) on the north-east tip (Near-Reality).
 - A hit deals 20-30 typeless damage (Wiki; the two recorded hits were 22 and 28), stuns for 3 seconds, envenoms, and throws the player east, away from Zulrah, with anim 1157: 2 tiles after anim 5806, 1 after 5807. The player keeps facing west, toward Zulrah. All four recorded throws had the player east of Zulrah (Near-Reality threw them up to 4 tiles away from it). No message comes with the hit; "You're stunned!" is the movement code's reply to clicks while stunned, as in the captures.
 - Near-Reality rolls 0-41; the Wiki says 20-30.
+- It sets off Vengeance, which returns three quarters of the roll (15-22), not of the hitpoints the player had left (Wiki: Snake Rebound names the tail as the way to earn that task; Vengeance has not been cut to the player's hitpoints since 19 September 2013). Whether a ring of recoil answers the tail is not known, so it doesn't here.
 - Which way Zulrah faces, and whether it uses anim 5806 or 5807, follows Near-Reality.
 
 **The Jad phase** alternates Ranged and Magic, starting with the style the Wiki gives for the rotation.
@@ -167,13 +169,16 @@ Near-Reality's tables were checked against the Wiki and corrected:
 
 ## A kill
 
+**Floor items.** What a kill leaves on the room's floor, tradeable or not, lasts 18,000 ticks, a scroll box 200 (rsprox 234/00820), through the room's `groundItemDespawnDelay`. What the player drops by hand lasts the ordinary 300. The usual 200 or 300 ticks apply everywhere else, and a pile that is moved out of the room takes them there, its age starting again.
+
 **On the kill:**
 - Zulrah dies with anim 5804.
 - Its snakelings die and its clouds clear (Wiki).
 - Attacks already thrown still land (Wiki).
+- The kill is the player's however long ago they last attacked: only they can hurt Zulrah here. Elsewhere, damage counts towards a kill for 100 ticks, which would cost the kill to someone who stops attacking and waits for the tail to set off Vengeance.
 
 **Loot:**
-- The loot lands under the player (Wiki), through the drop plugin's new `npc-drops:location` event.
+- The loot lands under the player (Wiki), through the drop plugin's new `npc-drops:location` event. A player who dies with Zulrah loses it with the shrine: [a death with the boss](npc-drops.md#a-death-with-the-boss).
 - Zulrah rolls its table twice a kill, tertiary drops excluded (Wiki). The drop plugin now takes a table-level `rolls`, set for Zulrah in its Wiki corrections.
 
 **After the kill:**
@@ -183,20 +188,21 @@ Near-Reality's tables were checked against the Wiki and corrected:
 **Messages:**
 - "Your Zulrah kill count is: N." and "Fight duration: m:ss.xx", 6 ticks after the death animation starts (its death ticks). The duration reads 3 ticks less than Zulrah's rise to its death animation (rsprox, 24 kills).
 - The kill count and personal best are saved.
+- A player who dies with Zulrah has the kill too ([npc-drops.md](npc-drops.md#a-kill-as-its-player-dies)).
 
 ## Dying
 
 **Held items:**
-- What a death at the shrine would drop is held by Priestess Zul-Gwenwynig (Wiki), with the message "Priestess Zul-Gwenwynig has retrieved some of your items. You can collect them from her at the pier in Zul-Andra." (Near-Reality).
-- What is kept on death is kept as usual. Untradeables lost anyway stay lost.
+- What a death at the shrine would drop is held by Priestess Zul-Gwenwynig (Wiki), with the message "Priestess Zul-Gwenwynig has retrieved some of your items. You can collect them from her at the pier in Zul-Andra."
+- A looting bag's contents and a charged bracelet of ethereum are held too.
+- What is kept on death is kept as usual. Untradeables go to her with the rest (rsprox 237/1161 lists a fire cape and a rune pouch). Her list has the inventory, then what was worn, then the looting bag's contents, the pouch in its inventory place (237/1161; Torfinn's in 229/02785 too). An Ultimate Ironman, who gets everything handed over directly, gets the rune pouch first (Wiki).
 
 **Talk-to** while she holds items: "You left some stuff at Zulrah's shrine when you left earlier." (Near-Reality), then the same as Collect. Otherwise her Wiki transcript plays.
 
 **Collect:**
-- Collect opens the shared `gravestone_retrieval` interface; Take and Examine work per item, and the button pays the fee or takes everything that fits. The interface behavior reuses the captured Vorkath retrieval widget; no Zulrah-specific interface capture was found, so this part is inferred from the shared cache interface.
-- It is free for the first 50 kills, then costs 100,000 coins once per death (Wiki).
+- Collect opens the [shared retrieval service](gravestones.md#item-retrieval-services) (`gravestone_retrieval`, 602).
+- It is free for the first 50 kills (`if1` 0, rsprox 237/01161 t18456), then costs 100,000 coins once per death (Wiki; `if1` 33, then 0 once paid, 227/910306 t29857-29870, from the bank).
 - Ultimate Ironmen retrieve items directly, free, without opening the interface (Wiki).
-- Her line asking for the coins is ours; the Wiki gives none.
 - With nothing held: "I'm afraid I don't have anything for you to collect. …" (Near-Reality).
 
 **Losing them:** an unsafe death anywhere else before collecting loses what she holds (Wiki). A death while carrying nothing droppable does not clear them.
@@ -205,7 +211,7 @@ Near-Reality's tables were checked against the Wiki and corrected:
 
 ## Sounds
 
-Sound effects verified across 1,223 sampled complete ticks of Kills 1, 2, 5, and 7 in normal-world [rsprox 241/911521](https://rsprox.com/recordings/c3e724855b63454b9477ec92b5ecc275/) (Zulrah's projectile cast sounds 213, 162, 790 and 788 emit from `Projectile.centreOf(npc)` to match TSPS's projectile origin, 1 tile inset from live's near-edge `[source]` tile; tail strike 2720 emits at `this.tailTarget` to match `aimTail()`):
+Sound effects verified across 1,223 sampled complete ticks of Kills 1, 2, 5, and 7 in normal-world [rsprox 241/911521](https://rsprox.com/recordings/c3e724855b63454b9477ec92b5ecc275/) (Zulrah's projectile cast sounds 213, 162, 790 and 788 emit from `Projectile.centreOf(npc)` to match TSPS's projectile origin, 1 tile inset from live's near-edge `[source]` tile; tail strike 2720 emits from `tailSoundTile()`, beside Zulrah's centre on the player's side, not at the aimed tile (see the table)):
 
 | Event | Live packet(s) in sampled ticks |
 | --- | --- |
@@ -249,4 +255,4 @@ Sound effects verified across 1,223 sampled complete ticks of Kills 1, 2, 5, and
 - **Line of sight:** whether a pillar blocking line of sight skips an attack.
 - **Text:** the boat's "Return to Zulrah's shrine?" choice and the priestess's held/empty retrieval lines.
 - **Rare mechanics:** the extra phase deviation after the first rotation is not implemented pending evidence for their selection and odds.
-- **Retrieval UI and resurrection:** the shared cache interface was captured for Vorkath, not Zulrah; the Zulrah-specific UI and daily rescue behavior still need direct capture confirmation.
+- **Resurrection:** the daily rescue still needs direct capture confirmation.

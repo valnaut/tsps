@@ -56,13 +56,15 @@ function prepare(t, { level = 34, current = level, xp = 0, roll = 0.99 } = {}) {
     const plot = Data.CACHE.scenery.find(p => p.id === core.ObjectIdentifiers.TITHE_PATCH && p.y >= 3485);
     const location = { x: plot.x, y: plot.y, z: plot.z };
     Tithe.titheItem({ player, itemId: seed, itemSlot: 0, location });
+    Patches.tick();
     assert.equal(inventory.getAmount(seed), 0);
     for (let stage = 0; stage < 3; stage++) {
         Tithe.titheItem({ player, itemId: can.getId(), itemSlot: 2, location });
+        Patches.tick();
         now += 60_000;
         Tithe.titheProcess({ player });
     }
-    const harvest = () => Tithe.titheObject({ player, object: { getId: () => core.ObjectIdentifiers.TITHE_PATCH }, location });
+    const harvest = () => { Tithe.titheObject({ player, object: { getId: () => core.ObjectIdentifiers.TITHE_PATCH }, location }); Patches.tick(); };
     return { player, inventory, petEvents, harvest, effects, fruit: Data.itemId('Golovanova fruit') };
 }
 
@@ -117,9 +119,11 @@ test('listeners keep the seed, let an unwatered plant grow, waive the level and 
     const plot = Data.CACHE.scenery.find(p => p.id === core.ObjectIdentifiers.TITHE_PATCH && p.y >= 3485);
     const location = { x: plot.x, y: plot.y, z: plot.z };
     Tithe.titheItem({ player, itemId: seed, itemSlot: 0, location });
+    Patches.tick();
     assert.equal(inventory.getAmount(seed), 1, 'the seed was kept, and level 1 planted a level 34 crop');
     for (let stage = 0; stage < 3; stage++) { now += 60_000; Tithe.titheProcess({ player }); }
     Tithe.titheObject({ player, object: { getId: () => core.ObjectIdentifiers.TITHE_PATCH }, location });
+    Patches.tick();
     assert.equal(inventory.getAmount(Data.itemId('Golovanova fruit')), 10, 'ten fruit from a plant never watered');
     assert.ok(xp.includes(60), `ten times the harvest XP: ${xp}`);
 });
@@ -130,12 +134,13 @@ test('the farm door asks 34 Farming unless a listener waives it', t => {
         const player = new Player(null), sender = new Proxy({}, { get: () => () => sender }), said = [];
         player.setUsername('tithe-door-fixture');
         player.getPacketSender = () => sender; player.sendMessage = line => said.push(line);
-        player.setAttribute(Patches.FARM_ATTRIBUTE, { offset: 0, patches: {}, tools: {} });
+        player.setAttribute(Patches.FARM_ATTRIBUTE, { offset: 0, patches: {}, tools: {}, tithe: { points: 0, score: 0, expert: true } });
         player.getSkillManager().setExperiences(core.Skill.FARMING, 0, false).setMaxLevels(core.Skill.FARMING, 1, false).setCurrentLevels(core.Skill.FARMING, 1, false);
         t.mock.method(core.PluginManager, 'emitCustomEvent', (name, request) => { events.get(name)?.(request); });
         player.getInventory().add(new core.Item(Data.itemId('Golovanova seed')), false);
         player.moveTo(new core.Location(1804, 3501, 0));
         Tithe.titheObject({ player, object: { getId: () => core.ObjectIdentifiers.FARM_DOOR, getLocation: () => new core.Location(1805, 3501, 0) }, location: { x: 1805, y: 3501, z: 0 } });
+        for (let tick = 0; tick < 3; tick++) Patches.tick();
         t.after(() => Tithe.titheLogout({ player }));
         return { player, said };
     };

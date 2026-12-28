@@ -6,6 +6,7 @@
 const fs = require("fs");
 const path = require("path");
 const Names = require("../../areas/moruirek/Names.MorUiRek");
+const { SIDE_TABS, restoreSideTabs } = require("../../quests/QuestScenes");
 
 /** Completions of challenge n (1-6) are kept here and mirrored to its varp. */
 const completionsAttribute = (challenge) => `tzhaar-ket-rak:challenge-${challenge}-completions`;
@@ -73,17 +74,70 @@ const cycle = () => core.World.getProcessCycle();
 
 const OVERLAY_ATMOSPHERE_UID = (161 << 16) | 1;
 const FADE_OVERLAY = 174;
+const FADE_MESSAGE_UID = (FADE_OVERLAY << 16) | 4;
 const FADE_SCRIPT = 948;
 const FADE_CYCLES = 50;
 
-/** The screen fading to black (`out`) or back (rsprox: fade_overlay script 948, 50 cycles). */
+/** The screen fading to black (`out`) or back, its message blank and the health bar hidden (rsprox: fade_overlay script 948, 50 cycles). */
 function fade(player, out) {
   const args = out ? [0, 255, 0, 0, FADE_CYCLES] : [0, 0, 0, 255, FADE_CYCLES];
+  player.getPacketSender().sendString("", FADE_MESSAGE_UID);
   player.getPacketSender().sendSubInterface(OVERLAY_ATMOSPHERE_UID, FADE_OVERLAY, 1, { postScripts: [{ scriptId: FADE_SCRIPT, args }] });
+  api.emitCustomEvent("boss-hud:reset", { player });
 }
 
 function closeFade(player) {
   player.getPacketSender().closeSubInterface(OVERLAY_ATMOSPHERE_UID);
+}
+
+/** The side tabs live reopens as a challenge ends (rsprox 235/03886 tick 159); its combat tab only gets its text again. */
+const REOPENED_TABS = [SIDE_TABS.stats, SIDE_TABS.journal, SIDE_TABS.worn, SIDE_TABS.prayer, SIDE_TABS.magic, SIDE_TABS.settings, SIDE_TABS.emotes];
+
+/** A challenge over, won or not: the PvP icons, the combat tab's text and the side tabs sent again. */
+function refreshInterface(player) {
+  api.emitCustomEvent("pvp-icons:remount", { player });
+  core.WeaponInterfaceManager.sendCategoryText(player);
+  restoreSideTabs(player, REOPENED_TABS);
+}
+
+/** Sends one of the data's varbits by its key there. */
+function sendVarbit(player, key, value) {
+  player.getPacketSender().sendVarbit(ids.varbits[key], value);
+}
+
+const busyPlayers = new WeakSet();
+
+/** Tells the client whether the player is busy: with the challenge menu open, and through the entry. */
+function setBusy(player, busy) {
+  if (busyPlayers.has(player) === busy) return;
+  if (busy) busyPlayers.add(player);
+  else busyPlayers.delete(player);
+  sendVarbit(player, "busy", busy ? 1 : 0);
+}
+
+const musicMode = (player) => player.getAudioSettings?.()?.[core.Music.MODE_VARP];
+
+/** Shuffle, the music mode of the recordings the entry's songs are from: the other modes keep the area's own music. */
+const inShuffleMode = (player) => musicMode(player) === core.Music.SHUFFLE_MODE;
+
+/** Single: the one song picked plays on wherever the player is. */
+const inSingleMode = (player) => musicMode(player) === core.Music.SINGLE_MODE;
+
+/** Holds the area music back, or lets it go. */
+function holdMusic(player, held) {
+  player.setAttribute(core.PlayerSession.MUSIC_HOLD_ATTRIBUTE, held);
+}
+
+function silence(player, fades = data.music.silenceFades) {
+  const { Music } = core;
+  player.getSession().setCurrentMusicTrack(-1);
+  player.getPacketSender().sendSong(Music.SILENCE_TRACK, fades).sendConfig(Music.CURRENT_TRACK_VARP, -1);
+}
+
+/** Plays a song as the current track: Shuffle goes on to its next one when it ends. */
+function playSong(player, track, fades) {
+  player.getSession().setCurrentMusicTrack(track);
+  player.getPacketSender().sendSong(track, fades);
 }
 
 /** "M:SS.t" for a duration in game ticks (0.6 s each), as the challenge lines print it. */
@@ -98,12 +152,18 @@ function formatTicks(ticks) {
  * "m:ss.cc", as the Infinite Challenge's time line prints it (rsprox 227/00227: "0:22.80"); a
  * whole second drops the hundredths (227/910572: "0:30").
  */
-function formatCentis(ticks) {
+function formatCentis(ticks, keepZeros = false) {
   const centis = Math.max(0, Math.round(ticks * 60));
   const minutes = Math.floor(centis / 6000);
   const seconds = Math.floor((centis % 6000) / 100);
   const whole = `${minutes}:${String(seconds).padStart(2, "0")}`;
-  return centis % 100 === 0 ? whole : `${whole}.${String(centis % 100).padStart(2, "0")}`;
+  return centis % 100 === 0 && !keepZeros ? whole : `${whole}.${String(centis % 100).padStart(2, "0")}`;
+}
+
+/** How long a challenge of 1 to 6 lasted: "0:03.00" with precise timing on (rsprox 235/03886; won, 227/00228 tick 79). */
+function lastedTime(player, ticks) {
+  const precise = player.getPacketSender().getVarbit?.(ids.varbits.preciseTiming) === 1;
+  return precise ? formatCentis(ticks, true) : formatTicks(ticks);
 }
 
 /** "First" to "Sixth", and "Infinite" for the Infinite Challenge. */
@@ -135,14 +195,19 @@ function completedAllSix(player) {
   return true;
 }
 
+/** The league `player`'s character is in (LeagueMode's `league:profile`), or 0. */
+function leagueOf(player) {
+  const query = { player, league: null };
+  api?.emitCustomEvent?.("league:profile", query);
+  return Number(query.league) || 0;
+}
+
 /**
  * Whether `player` is a character of a league where Ket-Rak waives the Inferno and offers the
  * Leagues-only Challenge (LeagueMode's `league:profile`, one of the data's `leagues`).
  */
 function inLeague(player) {
-  const query = { player, league: null };
-  api?.emitCustomEvent?.("league:profile", query);
-  return (data?.leagues ?? []).includes(Number(query.league));
+  return (data?.leagues ?? []).includes(leagueOf(player));
 }
 
 /** TzKal-Zuk defeated at least once (the Inferno's own completion count). */
@@ -164,10 +229,11 @@ function honorific(player) {
 }
 
 module.exports = {
-  init, later, cycle, toLocation, fade, closeFade, formatTicks, formatCentis, ordinal, message, NUMBER_WORDS, randomInt, inBox, completions, completedAllSix, defeatedZuk, caste, honorific,
-  inLeague, completionsAttribute, PET_UNLOCK_ATTRIBUTE, MET_ATTRIBUTE, BEST_TIMES_ATTRIBUTE, LAST_COMPLETED_ATTRIBUTE, SIX, INFINITE, SPECIAL, INFINITE_BEST_ATTRIBUTE,
+  init, later, cycle, toLocation, fade, closeFade, sendVarbit, setBusy, inShuffleMode, inSingleMode, holdMusic, silence, playSong, lastedTime, formatTicks, formatCentis, ordinal, message, NUMBER_WORDS, randomInt, inBox, completions, completedAllSix, defeatedZuk, caste, honorific,
+  inLeague, leagueOf, completionsAttribute, PET_UNLOCK_ATTRIBUTE, MET_ATTRIBUTE, BEST_TIMES_ATTRIBUTE, LAST_COMPLETED_ATTRIBUTE, SIX, INFINITE, SPECIAL, INFINITE_BEST_ATTRIBUTE,
   get api() { return api; },
   get core() { return core; },
   get data() { return data; },
   get ids() { return ids; },
+  refreshInterface,
 };

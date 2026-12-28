@@ -17,6 +17,7 @@
  */
 
 const Common = require("./Common.PyramidPlunder");
+const { settleAtShutdown } = require("../../quests/QuestShutdown");
 
 const VARIANT = {
   carrying: "with-pyramid-plunder-artefacts-in-inventory",
@@ -196,7 +197,10 @@ function sellTops(request) {
     request.end = true;
     return;
   }
-  const coins = tops * PYRAMID_TOP_COINS;
+  // `pyramid-plunder:top-price` { player, coins }: a game mode's price a top (Deadman).
+  const price = { player, coins: PYRAMID_TOP_COINS };
+  Common.getApi().emitCustomEvent("pyramid-plunder:top-price", price);
+  const coins = tops * price.coins;
   if (!paymentFits(player.getInventory(), tops, coins)) {
     request.end = true;
     player.sendMessage("You do not have enough room to carry all of those coins.");
@@ -261,6 +265,7 @@ module.exports = function registerSimon(api) {
   api.onPlayerLogin(syncOnLogin);
   api.onPlayerLogout(forget);
   api.onPlayerDisconnect(forget);
+  settleAtShutdown(api, (player) => { if ((owed.get(player) ?? 0) > 0) pay({ player }); });
 };
 
 module.exports._test = {

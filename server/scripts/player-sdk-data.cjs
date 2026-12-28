@@ -12,6 +12,9 @@ process.env.DISABLE_PLAYER_BOTS ??= "1";
 const ROOT = path.resolve(__dirname, "..");
 const OUT = path.join(ROOT, "plugins", "player-sdk", "data");
 
+/** The boss plugins that describe their fight (`bossFight`): sdk.data.server.bossFight. */
+const BOSS_FIGHTS = ["bosses/Scurrius.plugin"];
+
 async function build() {
   require(path.join(ROOT, "dist/Server")).Server.installProductionPathResolver();
   const { CachePipeline } = require(path.join(ROOT, "dist/game/cache/CachePipeline"));
@@ -21,6 +24,8 @@ async function build() {
   PM.loadFromDirectory(path.join(ROOT, "plugins"));
   PM.emitServerStartup({});
   RegionManager.init();
+  // What is undead or a demon is not the cache's: Crumble Undead's and the demonbane spells' targets need the monsters' own definitions.
+  await new (require(path.join(ROOT, "dist/game/definition/loader/impl/NpcDefinitionLoader")).NpcDefinitionLoader)().load();
   const core = PM.getCoreApi();
   const sdk = path.join(ROOT, "plugins", "player-sdk");
   const req = (file) => require(path.join(ROOT, "plugins", file));
@@ -72,7 +77,20 @@ async function build() {
       return { name: e.name, ids: found.length > 0 ? found : e.ids.map((id) => [id, null]) };
     })]));
 
+  // Each boss plugin's own `bossFight`, with its NPC and object ids as the names a client shows.
+  const npcName = (npc) => (typeof npc === "string" ? npc : core.CacheDefinitions.getNpc(npc).name);
+  const way = (at) => at && { ...at, object: typeof at.object === "string" ? at.object : core.CacheDefinitions.getObject(at.object).name };
+  const tile = ([x, y, z]) => ({ x, y, z });
+  const bossFights = Object.fromEntries(BOSS_FIGHTS.map((file) => req(file).bossFight).map(({ npc, entrance, ...fight }) => [npcName(npc), JSON.parse(JSON.stringify({
+    minions: [], projectiles: {}, fallingGraphics: {}, restingStyle: null, ...fight,
+    ...(fight.minions && { minions: fight.minions.map(npcName) }),
+    ...(entrance && { entrance: { ...way(entrance), tile: tile(entrance.tile) } }),
+    exit: way(fight.exit),
+    bank: tile(fight.bank),
+  }))]).sort(([a], [b]) => (a < b ? -1 : 1)));
+
   const server = {
+    bossFights,
     presetsLoadButton: req("modes/pvp/Presets.PvpMode").loadButtonUid(),
     wildernessHotspots: req("areas/wilderness/Hotspots.Wilderness").wildernessHotspots(),
     agilityCourses,
@@ -80,12 +98,14 @@ async function build() {
     sailingDock: { ...(Sailing.getDock("the_pandemonium")?.landing ?? {}) },
     fishingTools: Object.keys(req("skills/Fishing.plugin").TOOLS ?? {}).sort(),
     fireNames: [...(Cooking.FIRE_OBJECT_NAMES ?? [])].sort(),
-    logIds: (req("skills/Firemaking.plugin").LIGHTABLE_LOGS ?? []).map((log) => log.itemId),
     smeltingRecipes: (Smithing.SMELTING_RECIPES ?? []).map((r) => JSON.parse(JSON.stringify(r))),
     objectCatalogues,
     // The Slayer gear a monster asks for, by its name (player-sdk-skill-methods.cjs slayerNeeds): the combat rows' `needs`.
     slayerNeeds: Object.fromEntries([...require("./player-sdk-skill-methods.cjs").slayerNeeds(core)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
   };
+  // The quest each item is worn after, by item id (Equipment.Quests' own table): sdk.data.canWearWithStats' `questDone`.
+  const { quests: wornAfter } = req("quests/data/quest-equipment.json");
+  server.wearQuests = Object.fromEntries(wornAfter.flatMap(({ quest, items }) => items.map((item) => [core.ItemIdentifiers[item], quest])).sort(([a], [b]) => a - b));
   const skillMethods = JSON.parse(JSON.stringify(require("./player-sdk-skill-methods.cjs").staticMethods(core)));
   return { "server.json": server, "skill-methods.json": skillMethods };
 }

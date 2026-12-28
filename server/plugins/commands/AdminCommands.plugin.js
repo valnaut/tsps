@@ -60,6 +60,11 @@ const FULL_RUN_ENERGY = 100;
 const MAX_PANEL_TEST_NPCS = 100;
 const panelTestNpcs = new WeakMap();
 const PanelSpawns = require("./Spawns.AdminCommands");
+const {
+  BROADCAST_POLL_SUFFIX,
+  BROADCAST_NEWS_SUFFIX,
+  prepareBroadcastMessage,
+} = require("./BroadcastText.AdminCommands");
 // Short forms ::setlevel takes that aren't the start of the skill's name (att, str, pray are).
 const SKILL_ALIASES = new Map([
   ["hp", "hitpoints"],
@@ -451,9 +456,15 @@ const SPAWN_OP_X = SPAWN_OP_AMOUNTS.length + 1;
 const MAX_SPAWN_AMOUNT = 2147483647;
 const spawnSearches = new WeakMap();
 
+// The armed pick says what is searched, so a tool answering it knows it takes an id. Each pick arms a new action
+// object (the input handler clears the one it called); they share a token so the open search's question stays theirs.
+function armSpawnSearch(player, search, searchToken = {}) {
+  player.setEnteredSyntaxAction({ search, searchToken, execute: (input) => spawnSearchPick(player, input) });
+}
+
 function openSpawnSearch(player, title, spawn) {
   spawnSearches.set(player, spawn);
-  player.setEnteredSyntaxAction({ execute: (input) => spawnSearchPick(player, input) });
+  armSpawnSearch(player, title === NPC_SEARCH_TITLE ? "npc" : "item");
   player.getPacketSender().sendInterfaceScript(SEARCH_SCRIPT, [title, 0, -1, 0]);
 }
 
@@ -487,7 +498,8 @@ function spawnSearchPick(player, input) {
   }
   // Re-arm: the client keeps the results open, so later picks must still reach us
   // (the input handler clears the action unless it was replaced during the call).
-  player.setEnteredSyntaxAction({ execute: (next) => spawnSearchPick(player, next) });
+  const armed = player.getEnteredSyntaxAction();
+  if (armed) armSpawnSearch(player, armed.search, armed.searchToken);
   if (op === SPAWN_OP_X) {
     player.setEnteredAmountAction({ execute: (amount) => spawnEnteredAmount(spawn, amount, id) });
     player.getPacketSender().sendEnterAmountPrompt("Enter the amount to spawn.");
@@ -1161,6 +1173,79 @@ class UpdateTask extends Task {
   }
 }
 
+function commandMessage(raw, base) {
+  const stripped = String(raw ?? "").replace(/^[:/]+/, "").trim();
+  if (stripped.length <= base.length) {
+    return "";
+  }
+  return stripped.slice(base.length).trim();
+}
+
+function sendBroadcast(player, message) {
+  player.getPacketSender().sendTypedMessage(pluginApi.core.ChatType.BROADCAST, message);
+}
+
+function preparedBroadcast(player, raw, base, usage, suffix) {
+  const typed = commandMessage(raw, base);
+  if (!typed) {
+    player.sendMessage(usage);
+    return "";
+  }
+  const prepared = prepareBroadcastMessage(typed, suffix);
+  if (prepared.error) {
+    player.sendMessage(prepared.error);
+    return "";
+  }
+  return prepared.message;
+}
+
+function broadcastToWorld(message) {
+  World.getPlayers().forEach((other) => {
+    if (other) {
+      sendBroadcast(other, message);
+    }
+  });
+}
+
+function broadcastCommand({ player, raw, base }) {
+  const message = preparedBroadcast(player, raw, base, "Usage: ::broadcast message");
+  if (!message) {
+    return true;
+  }
+  broadcastToWorld(message);
+  player.sendMessage("Broadcast sent.");
+  return true;
+}
+
+function broadcastMeCommand({ player, raw, base }) {
+  const message = preparedBroadcast(player, raw, base, "Usage: ::broadcastme message");
+  if (!message) {
+    return true;
+  }
+  sendBroadcast(player, message);
+  return true;
+}
+
+function broadcastPollCommand({ player, raw, base }) {
+  const message = preparedBroadcast(player, raw, base, "Usage: ::broadcastpoll message", BROADCAST_POLL_SUFFIX);
+  if (!message) {
+    return true;
+  }
+  broadcastToWorld(message);
+  player.sendMessage("Poll broadcast sent.");
+  return true;
+}
+
+function broadcastNewsCommand({ player, raw, base }) {
+  const message = preparedBroadcast(player, raw, base, "Usage: ::broadcastnews message", BROADCAST_NEWS_SUFFIX);
+  if (!message) {
+    return true;
+  }
+  broadcastToWorld(message);
+  player.sendMessage("Newspost broadcast sent.");
+  return true;
+}
+
 let World;
 let SkillManager;
 let ObjectManager;
@@ -1592,6 +1677,11 @@ module.exports = {
       );
       return true;
     }, PlayerRights.OWNER, "Start server update");
+
+    api.registerCommand("broadcast", broadcastCommand, PlayerRights.ADMINISTRATOR, "Send a yellow broadcast above the chat box to every online player");
+    api.registerCommand("broadcastme", broadcastMeCommand, PlayerRights.ADMINISTRATOR, "Send a yellow broadcast above the chat box to yourself");
+    api.registerCommand("broadcastpoll", broadcastPollCommand, PlayerRights.ADMINISTRATOR, "Send a yellow poll broadcast (|p) to every online player");
+    api.registerCommand("broadcastnews", broadcastNewsCommand, PlayerRights.ADMINISTRATOR, "Send a yellow newspost broadcast (|4) to every online player");
 
     api.registerCommand("area", ({ player }) => {
       if (player.getArea()) {

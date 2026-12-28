@@ -33,10 +33,11 @@ function shipTile(ship) {
   return new (coreApi().Location)(ship.boat.tileX, ship.boat.tileY, ship.boat.level);
 }
 
+/** The player and everyone who sees both boats. */
 function viewersFor(player, attackerBoat, targetBoat) {
-  const boat = coreApi().BoatManager;
-  return [player, ...player.getLocalPlayers().filter((other) =>
-    boat.canSeeBoat(other, attackerBoat) && boat.canSeeBoat(other, targetBoat))];
+  const { boatViewers } = require("./SailingContent.Sailing");
+  const target = new Set(boatViewers(player, targetBoat));
+  return boatViewers(player, attackerBoat).filter((viewer) => target.has(viewer));
 }
 
 /** Attack (op2) on a hostile static ship: the manned cannon fires at it. */
@@ -61,19 +62,18 @@ function attackWorldEntity(event) {
   const player = event.player;
   cannons().fire(gunner, {
     ship: target,
-    onShipHit: (damage) => shipHit(player, gunner, target, damage),
+    onShipHit: (damage, ball) => shipHit(player, gunner, target, damage, ball),
   });
   return true;
 }
 
 /** A shot landing on a static ship, unless the gunner left the cannon or the ship has gone. */
-function shipHit(player, gunner, target, damage) {
+function shipHit(player, gunner, target, damage, ball) {
   if (cannons().mannedBy(player) !== gunner || StaticShips.get(target.boat.entityIndex) !== target) return;
   const result = StaticShips.damage(target, damage);
   if (result.damage <= 0) return;
-  for (const viewer of viewersFor(player, gunner.boat, target.boat)) {
-    viewer.getPacketSender().sendGraphic(new (coreApi().Graphic)(3541), shipTile(target));
-  }
+  const impact = new (coreApi().Graphic)(require("./seacombat/Effects.SeaCombat").impactGraphic(ball));
+  for (const viewer of viewersFor(player, gunner.boat, target.boat)) viewer.getPacketSender().sendGraphic(impact, shipTile(target));
   coreApi().PluginManager.emitCustomEvent("sailing:ship-hit", {
     player, ship: target, damage: result.damage, hitpoints: result.hitpoints,
   });
@@ -158,11 +158,13 @@ function damagePlayerBoat(player, damage, { ship, target, creature, losesCargo =
 
 function tickHostileShips() {
   const now = coreApi().World.getProcessCycle();
+  const crew = require("./seacombat/EnemyCrew.SeaCombat");
   for (const ship of StaticShips.all()) {
     if (!ship.definition.hostile) continue;
-    if (now < (ship.nextFireTick ?? 0)) continue;
     const target = targetFor(ship);
     if (!target) continue;
+    crew.shootAt(ship, target.player, coreApi());
+    if (now < (ship.nextFireTick ?? 0) || !crew.mansCannons(ship)) continue;
     ship.nextFireTick = now + ENEMY_ATTACK_INTERVAL_TICKS;
     fireHostileCannon(ship, target);
   }

@@ -44,13 +44,15 @@ Wiki's wording is kept (see "Recorded differences").
 | 495 thzfe_sithik_transformed | 1 the tick after the player is down Sithik's ladder (1558), 2 with Grish's key (2328); loc 6887 reads it (human, ogre, human) |
 | 496 thzfe_blocking_barricade | 1 with the guard's crush (299); the barricade multilocs 6878/6879 read it ("Ogre barricade", then "Crushed barricade" with Climb-over) |
 | 499 / 500 | Sithik's brutal arrow answer (1600) / Grish's bow box (2246) |
+| 498 thzfe_makecuredisease | 1 as Sithik answers "How do I get rid of the disease?" (1605; 243/975313 tick 1422) |
 | 502 thzfe_sold_balm | the balm sold to Uglug Nar (3196) |
 | 503 thzfe_brentle_skele | 1 the zombie rises (443), 2 it dies (489) |
 | 504 thzfe_prismsold | the prism sold to Zavistic (1760) |
 | 505 thzfe_cut_scene | the north-west room's scene (417) |
 
-498 (thzfe_makecuredisease) never changes in the capture, though Sithik is asked about the disease (1604)
-and Grish is told of the cure (2263), so the plugin no longer sends it.
+A second recording, rsprox 243/975313 (rsprox.com e56637e7af85445dae01523129a7e314, 2026-12-24), plays the quest
+from Grish to the scroll and agrees with these values and their order. It opens no journal and sells neither the
+balm nor the prism.
 
 ## Facts the plugin relies on
 
@@ -77,7 +79,8 @@ and Grish is told of the cure (2263), so the plugin no longer sends it.
   its box, then "Urrrgggg." and "Aarrrgghhh!" each a player chathead line with no continue plus the
   same overhead, 3 ticks apart, then the failure box 3 ticks later (Strength drained 1-3 each time,
   599-647) or "Raarrrggggg! Yes!" (488 = 3, sound 54) and "You eventually manage to lift the lid." 2
-  ticks later (591-664). The other Ogre coffins' Open: "The lid to the coffin feels very solid..." (349).
+  ticks later (591-664). The other Ogre coffins' Open: "The lid to the coffin feels very solid..." (349); their
+  keys, locks and loot are Thieving's ([thieving.md](../../thieving.md#ogre-coffins)).
 - **Message boxes**: which transcript messages show as message or item boxes is in
   `Boxes.ZogreFleshEaters.js`, step by step from the capture (hand-outs, "You show ..." lines, Sithik's
   room, Grish's bow and key; the key's line also goes to chat, 2330).
@@ -128,14 +131,15 @@ and Grish is told of the cure (2263), so the plugin no longer sends it.
 ## Not covered
 
 - Ours: the lid's chance (50%); the capture lifts it on the sixth try.
-- Ours: the north-west room's bounds beyond the captured entry tile.
+- Ours: the north-west room's bounds beyond the captured entry tiles (2447,9462, and 2446,9459 from 2448,9459 in
+  243/975313 ticks 474-476).
 - Ours: Uglug Nar counts the cure as known from Sithik's answer (stage 8); the capture only shows stage 3
   (refused) and after the quest (bought).
 - The Yanni branch of the prism sale was not chosen in the capture: it ends.
 - After "What are Zogres?" live offers "Can I help in any way?" (123); the dialogue runtime's "previous"
   returns to the first menu, so the offer only follows "What do you mean sickies?".
 - The pages of the journal before the barricade and from the evidence hand-in on (not captured).
-- The ogre coffins' Pick-lock; the smoke puffs as the zombie and Slash Bash die (491, 2650).
+- The smoke puffs as the zombie and Slash Bash die (491, 2650).
 - Ours: Slash Bash's even chance between crush and breath while next to the player.
 - Slash Bash's crush and hit sounds (synth 914 and 917 in the capture): NPC combat sounds come from the
   rsprox.net-mined `npc-combat-sounds.json`, which has no entry for him.

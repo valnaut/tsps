@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 require("./helpers/sdk-core.cjs");
-const { ClientQueries } = require("../plugins/player-sdk/Queries.PlayerSdk");
+const { ClientQueries } = require("../plugins/player-sdk/runtime/Queries.PlayerSdk");
 const Plan = require("../plugins/player-sdk/plan/Plan.PlayerSdk");
 const Plans = require("../plugins/player-sdk/plan/Plans.PlayerSdk");
 
@@ -48,6 +48,17 @@ test("a plan-wide onDeath is the default; a row's own wins", () => {
   assert.equal(Plans.deathActions("Bot2"), null, "a bot that stopped is no longer in the run");
 });
 
+test("onDeath false is nothing at all, also where the script's default plan says something", () => {
+  const { onDeath } = JSON.parse(fs.readFileSync(path.join(__dirname, "../plugins/bots/plans/default/default-pvp_fighter.json"), "utf8"));
+  assert.ok(onDeath.length, "the default plan has something to do after a death");
+  const own = { id: "crew", name: "Crew", rows: [{ script: "pvp_fighter", count: 1 }] };
+  const saved = Plans.normalize({ ...own, onDeath: false });
+  assert.equal(saved.onDeath, false);
+  assert.equal(Plans.normalize(saved).onDeath, false, "and it stays so once saved");
+  start({ onDeath: ["return"], rows: [{ script: "fighter", count: 1, onDeath: false }] });
+  assert.equal(Plans.deathActions("crew 1"), null);
+});
+
 test("without onDeath a death changes nothing: no actions, no setup, the bot stays", () => {
   start({ rows: [{ script: "fighter", count: 1, setup: KIT }] });
   assert.equal(Plans.deathActions("Bot1"), null);
@@ -83,12 +94,12 @@ test("the options are checked: an unknown action, a bare restock and a stop that
   assert.deepEqual(Plans.normalize({ id: "x", rows: [{ script: "fighter", count: 1, onDeath: "regear" }] }).rows[0].onDeath, ["regear"]);
 });
 
-test("restore puts the bot back as it logged in (the host's loadout), through the plan; the shipped PvP plan leaves deaths alone", () => {
+test("restore puts the bot back as it logged in (the host's loadout), through the plan; the shipped PvP plan re-gears after a death", () => {
   start({ rows: [{ script: "fighter", count: 1, onDeath: ["restore", "return"] }] });
   const restored = [];
   assert.deepEqual(Plans.runDeath("Bot1", { ...deps(), restore: (name) => restored.push(name) }), ["restore", "return"]);
   assert.deepEqual(restored, ["Bot1"]);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(__dirname, "../plugins/bots/plans/default/default-pvp_fighter.json"), "utf8")).onDeath, undefined);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(__dirname, "../plugins/bots/plans/default/default-pvp_fighter.json"), "utf8")).onDeath, ["restore", "return"]);
 });
 
 test("live edits replace and clear plan defaults while keeping row overrides", () => {

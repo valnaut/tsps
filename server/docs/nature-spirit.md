@@ -33,9 +33,9 @@ loc sequence ends, rather than returning to its first growth frame. Both smoothi
 and the shared renderer draw ranges are checked against the real cache.
 
 Filliman stays a ghost until his transformation line is continued; the green actor/head then
-owns subsequent lines. Search inside the grotto can start that conversation. Revealed ghasts
-retain their source positions, can move and engage their owner, and their invisible sources
-stop applying an additional food-rot attack. Pouch use covers all four invisible ghast ids.
+owns subsequent lines. Search inside the grotto can start that conversation. A revealed
+ghast is the same NPC changed to the attackable type, so it can move and fight, everyone
+sees it, and it applies no food-rot attack. Unfought, it turns invisible again after 50 ticks. Pouch use covers all four invisible ghast ids.
 
 The exterior ghost is summoned by attempting to enter the grotto after passing the swamp
 gate, rather than by gate progression or login alone. He stands at `(3440,3336,0)` between
@@ -45,8 +45,8 @@ interior actor; an exterior visit can summon him again through the entrance.
 Mirror and journal Use actions play the existing
 [transcript](https://oldschool.runescape.wiki/w/Transcript:Nature_Spirit?oldid=15371590)
 branches `ASJiE8` and `LvFssE`. Continuing the mirror's final acceptance line records the
-proof; the journal handover message `JPq1Gd` consumes the journal and records the reading
-checkpoint. The spell and its next stage wait for the final instruction after choosing
+proof; the journal goes, and stage 30 is set, as "It's all coming back to me now..." is
+continued. The spell and its next stage wait for the final instruction after choosing
 "How can I help?". Cancellation, missing ghostspeak and a full inventory cannot skip that
 handoff. The shared dialogue runner also resumes an initial menu from the preceding variant's
 condition containers when the current conversation has not yet shown a menu, preserving

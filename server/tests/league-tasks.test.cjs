@@ -359,6 +359,24 @@ test("View Tasks opens the list with the captured events; the dropdowns set and 
   assert.equal(league.sent.varbits.get(11692), 13);
 });
 
+test("Raging Echoes prints the points line after the task line; other leagues do not (rsprox 100 tick 642)", () => {
+  worldLeague = 5;
+  const echo = character("echopoints");
+  worldLeague = 4;
+  kill(echo, "Goblin");
+  emit("league:complete-task", { player: echo, id: "achieve-your-first-level-up" });
+  const messages = echo.sent.messages;
+  core.TaskManager.process();
+  core.TaskManager.process();
+  assert.equal(messages.filter((text) => /^Congratulations, you've completed/.test(text)).length, 2);
+  assert.equal(messages.filter((text) => /League Points/.test(text)).length, 1, "one line for the tick's tasks");
+  assert.match(messages.at(-2), /^Congratulations, you've completed an? \w+ task: /);
+  assert.match(messages.at(-1), /^You have earned <col=(\w+)>(\d+)<\/col> League Points\. You now have <col=\1>\2<\/col> League Points in total\.$/);
+  const reloaded = character("reloadedpoints");
+  kill(reloaded, "Goblin");
+  assert.match(reloaded.sent.messages.at(-1), /^Congratulations/);
+});
+
 test("a kill awards its task once: the completion bit first, then the points, then the captured message", () => {
   const league = character("slayer");
   const index = indexOf("defeat-a-goblin");
@@ -1119,6 +1137,19 @@ test("a Nightmare Zone dream (a copy of the King Black Dragon's lair) is not the
   });
 });
 
+test("Demonic Pacts: the Wiki's item variants count (black (g)/(t), avernic treads, boots) and a magic totem is a redwood one too", () => {
+  worldLeague = 6;
+  const doer = character("variants");
+  worldLeague = 4;
+  doer.getEquipment = () => ({ getItems: () => ["Black platelegs (g)", "Avernic treads (max)"].map((name) => ({ getId: () => itemId(name) })) });
+  emit("equipment:changed", { player: doer });
+  assert.ok(completed(doer).includes("equip-some-black-armour"));
+  assert.ok(completed(doer).includes("equip-some-ranger-boots"));
+  emit("vale-totems:decorated", { player: doer, wood: "magic" });
+  assert.ok(completed(doer).includes("fully-decorate-a-redwood-totem-in-the-auburn-valley"));
+  assert.ok(completed(doer).includes("fully-decorate-a-magic-totem-in-the-auburn-valley"));
+});
+
 test("a kill reported a few ticks after its death (Araxxor's corpse) still counts once; two deaths still count twice", (t) => {
   let cycle = 50000;
   t.mock.method(core.World, "getProcessCycle", () => cycle);
@@ -1482,6 +1513,14 @@ function trailblazer(name) {
     worldLeague = 4;
   }
 }
+
+test("Trailblazer tasks hear what Infernal Gathering's tools burn, smelt and cook", () => {
+  const player = trailblazer("infernal-tasks");
+  emit("league:log-burnt", { player, itemId: itemId("Oak logs"), amount: 1, tasks: true });
+  emit("items:made", { player, itemId: itemId("Steel bar"), amount: 1 });
+  emit("items:made", { player, itemId: itemId("Shrimps"), amount: 1 });
+  for (const id of ["burn-some-oak-logs", "smelt-a-steel-bar", "cook-a-shrimp"]) assert.ok(completed(player).includes(id), id);
+});
 
 test("Defeat the Royal Titans solo: a fight no one else joins credits the solo task (#6561)", () => {
   const RoyalTitans = require("../plugins/bosses/royaltitans/CombatAchievements.RoyalTitans");
@@ -1890,4 +1929,36 @@ test("Raging Echoes maps the deeds it shares with the other leagues (Puro-Puro c
 test("Obtain a Cake from a Nest is a Raging Echoes deed on a swapped cake from the Aldarin nest", () => {
   const row = require("../plugins/modes/data/league-task-triggers.json")["5"]["obtain-a-cake-from-a-nest"];
   assert.deepEqual(row, { kind: "deed", event: "aldarin-nest:retrieved", where: { itemId: 1891, swapped: true }, count: 1 });
+});
+
+// Update:Christmas 2020: opening the Task List grants Trailblazer's 250-point boon.
+test("opening the Task List completes the Trailblazer Boon", () => {
+  const previous = worldLeague;
+  worldLeague = 2;
+  try {
+    const player = character("trailblazer-boon");
+    assert.equal(completed(player).includes("trailblazer-boon"), false);
+    const [group, child] = require("../plugins/modes/leaguetasks/Common.LeagueTasks").data.interface.openButton;
+    hooks[`button:${uid(group, child)}`]({ player });
+    assert.equal(completed(player).includes("trailblazer-boon"), true);
+  } finally {
+    worldLeague = previous;
+  }
+});
+
+test("Trailblazer Reloaded's full prospector outfit takes golden and ordinary pieces mixed (6 December 2023 changes)", () => {
+  const miner = character("goldprospector");
+  const saved = custom["league:areas"];
+  custom["league:areas"] = [(query) => { query.league = 4; query.areas = [1, 2, 3]; query.unlocked = [1, 2, 3]; }];
+  try {
+    const wear = (...names) => {
+      miner.getEquipment = () => ({ getItems: () => names.map((name) => ({ getId: () => itemId(name) })) });
+      emit("equipment:changed", { player: miner });
+      return completed(miner).includes("equip-a-full-prospector-outfit");
+    };
+    assert.equal(wear("Golden prospector helmet", "Prospector jacket", "Golden prospector legs"), false, "a piece short");
+    assert.equal(wear("Golden prospector helmet", "Prospector jacket", "Golden prospector legs", "Prospector boots"), true);
+  } finally {
+    if (saved) custom["league:areas"] = saved; else delete custom["league:areas"];
+  }
 });

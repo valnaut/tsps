@@ -69,6 +69,17 @@ test('every id resolves from the cache', () => {
   assert.equal(ids.junk.length, 8);
 });
 
+test('a tentacle is chopped with the axe held in hand, each Dragon and Infernal axe (or) by its own animation', () => {
+  const { hackAnimation } = require('../plugins/minigames/fishingtrawler/Actions.FishingTrawler');
+  const { AXES } = require('../plugins/skills/Woodcutting.plugin');
+  const { CacheDefinitions, ItemIdentifiers: ids } = core;
+  const hack = (id) => CacheDefinitions.getSeqName(hackAnimation(AXES.find((axe) => axe.id === id)));
+  assert.deepEqual([ids.DRAGON_AXE, ids.DRAGON_AXE_OR_, ids.DRAGON_AXE_OR__3, ids.INFERNAL_AXE_OR_, ids.INFERNAL_AXE_OR__3].map(hack), [
+    'human_trawler_hack_axe_dragon', 'human_trawler_hack_axe_trailblazer_no_infernal', 'human_trawler_hack_axe_trailblazer_reloaded_no_infernal',
+    'human_trawler_hack_axe_trailblazer', 'human_trawler_hack_axe_trailblazer_reloaded',
+  ]);
+});
+
 test('the Wiki contribution points, capped at 255', () => {
   const player = fakePlayer();
   const voyage = new Voyage([player], () => 0.99);
@@ -539,6 +550,30 @@ test('fixing a rail gives 5 Construction XP to a house owner, and none without a
     }
   }
   Shared.bind({ core, emitCustomEvent: () => {} });
+});
+
+test('a broken rail is fixed with the Imcando hammer, and not without a hammer (Wiki: Imcando hammer)', () => {
+  const Actions = require('../plugins/minigames/fishingtrawler/Actions.FishingTrawler');
+  Actions.resolveSpots();
+  const railId = core.CacheDefinitions.getLocId('shiprail_port');
+  Shared.bind({ core, emitCustomEvent: () => {} });
+  for (const id of [core.ItemIdentifiers.IMCANDO_HAMMER, null]) {
+    const player = fakePlayer();
+    player.getInventory = () => ({ contains: (item) => item === id, getAmount: (item) => (item === id ? 1 : 0) });
+    player.getSkillManager = () => ({ getMaxLevel: () => 99, getCurrentLevel: () => 99, addExperiences() {} });
+    player.performAnimation = () => {};
+    player.getPacketSender = () => new Proxy({}, { get: () => () => {} });
+    const voyage = new Voyage([player], () => 0.99);
+    voyage.sync = () => {};
+    voyage.rails.port = 2;
+    Sea.sea.voyage = voyage;
+    try {
+      Actions.fixRail({ player, objectId: railId });
+      assert.equal(voyage.rails.port !== 2, id !== null, `rails ${voyage.rails.port} with ${id}`);
+    } finally {
+      Sea.sea.voyage = null;
+    }
+  }
 });
 
 test("the angler piece uses the Wiki's line", () => {

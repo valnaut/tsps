@@ -48,7 +48,8 @@ function character(t, charms = [], profile = "deadman") {
 const LMS = "Last Man Standing is not available on this world.";
 const MINIGAME = "This minigame is unavailable on this world.";
 const PORTAL = "This portal is unavailable on this world.";
-const ALL = [LMS, MINIGAME, PORTAL, "That isn't available on this world."];
+const PETE_KAYER = "You can only talk to Pete Kayer on a non-Deadman world.";
+const ALL = [LMS, MINIGAME, PORTAL, PETE_KAYER, "That isn't available on this world."];
 /** Whether the dialogue chain `node` holds the text somewhere in its fields. */
 function holds(node, text, seen = new Set()) {
   if (typeof node === "string") return node === text;
@@ -90,10 +91,27 @@ test("the closed minigames' entrances refuse a Deadman character with the record
     const r = click(p, e);
     assert.deepEqual([r.handled, r.sent], [true, [line]], JSON.stringify(e));
   }
-  for (const [name, line] of [["Dominic Onion", MINIGAME], ["Lisa", LMS], ["San Fan", MINIGAME], ["Fancy Dan", MINIGAME], ["Honest Jimmy", MINIGAME], ["Saradominist recruiter", MINIGAME], ["Zamorakian recruiter", MINIGAME]]) {
+  for (const [name, line] of [["Dominic Onion", MINIGAME], ["Lisa", LMS], ["Pete Kayer", PETE_KAYER], ["San Fan", MINIGAME], ["Fancy Dan", MINIGAME], ["Honest Jimmy", MINIGAME], ["Saradominist recruiter", MINIGAME], ["Zamorakian recruiter", MINIGAME]]) {
     const r = talk(p, name);
     assert.deepEqual([r.handled, r.sent], [true, [line]], name);
   }
+});
+
+test("Pete Kayer says why before his message box", (t) => {
+  const { PETE_KAYER_SAYS } = require("../plugins/modes/deadman/Closed.DeadmanMode")._test;
+  const p = character(t);
+  const chains = [];
+  p.getDialogueManager = () => ({ startDialogues: (chain) => chains.push(chain) });
+  const definition = { getName: () => "Pete Kayer" };
+  PM.emitNpcInteraction({ player: p, npc: { getDefinition: () => definition }, definition, npcId: 16576, npcIndex: 1, clickType: 1, location: { x: 3200, y: 3200, z: 0 }, handled: false });
+  assert.deepEqual([chains.length, holds(chains[0], PETE_KAYER_SAYS), holds(chains[0], PETE_KAYER)], [1, true, true]);
+});
+
+test("the Yanille house portal is closed to a Deadman character only", (t) => {
+  const e = { name: "Portal", objectId: 15482 };
+  const r = click(character(t), e);
+  assert.deepEqual([r.handled, r.sent], [true, [PORTAL]]);
+  assert.ok(!click(character(t, [], "main"), e).sent.includes(PORTAL));
 });
 
 test("the Soul Wars portal stays open for its tutorial", (t) => {

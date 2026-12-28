@@ -54,12 +54,27 @@ tick the first lands (end cycle / 30, rounded down).
 
 **Hit sizes.** In perfected armour, Leagues V's
 hits top out at 7 against the right prayer (Magic never above 7 in about 257 landed hits) and about
-35 without (the highest of about 100 landed was 34): the normal Corrupted Hunllef's perfected caps.
+35 without (the highest of about 100 landed was 34), close to the normal Corrupted Hunllef's perfected caps of
+8 and 35. Leagues V's fourth mastery tier takes 15% off damage taken; whether these players had it is not known.
+If they did, 7 was an 8 and 34 a 40.
 Leagues VI's are about 15% higher (8-9 and 39), which fits that player's pacts. Against the right
 prayer 75-77% of hits are 0, the rest spread evenly over 1-7; without, about half. The engine's
 single accuracy roll against these players lands 52-58%, so with the prayer a hit lands about as
 often as two rolls both succeed (0.58² = 0.33, so 71% zeros; Leagues VI 0.44² = 0.19 against 0.19-0.20
 recorded).
+
+**Which prayer counts.** The one up as the attack's tick ends, not as the shots land, as for the
+normal Hunllef (`docs/gauntlet.md`). Leagues VI (1158), by a hit of 12 or more (above the prayed
+8-9): 26 of the 82 attacks whose prayer went up the tick after came through (31%), as did 26 of 78
+with none up (33%); of those 82, the 38 landing two ticks on, after the prayer was up, 11 (28%).
+Prayer up on the attack's own tick: 3 of 128 (2%), as with it up throughout (14 of 1,601). Two
+attacks landing two ticks on whose prayer was down the tick between hit 0 and 0, and 0 and 7. An
+orange tornado that turns the prayer off the tick after doesn't undo it either: seven attacks whose
+prayer was up as their tick ended and lost it to a tornado the next tick hit 6 at most (ticks 10723,
+25700, 29041, 30834, 33132, 33298, 35529). The server reads it at the start of the next tick, first
+thing in the fight's tick, before the orange tornadoes move and before that tick's clicks
+(`HunllefFight.prayerAtFire` / `readShots`), for both shots and for the prayer-disabling one; it read
+it as the shots landed before.
 
 - **The inversion** (`leagues_6_hunleff_antiprayer_travel`, landing at cycle 92, 3 ticks): the
   4th Ranged attack about two times in three (recorded: 178 of 269; the Wiki says half), always a

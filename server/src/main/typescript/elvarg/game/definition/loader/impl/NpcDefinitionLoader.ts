@@ -38,6 +38,7 @@ type CombatStats = {
     attackStyle?: string;
     meleeAttackStyle?: string;
     slayerLevel?: number;
+    slayerXp?: number;
     attackBonuses?: {
         melee?: number;
         magic?: number;
@@ -295,6 +296,7 @@ export class NpcDefinitionLoader extends DefinitionLoader {
                 monster.slayer_monster === true && monster.slayer_level > 0
                     ? monster.slayer_level
                     : undefined,
+            slayerXp: Number.isFinite(monster.slayer_xp) && monster.slayer_xp >= 0 ? monster.slayer_xp : undefined,
             attackBonuses: {
                 // Accuracy only - damage comes from maxHit, so the dump's
                 // magic and ranged damage bonuses are deliberately unread.
@@ -444,6 +446,8 @@ export class NpcDefinitionLoader extends DefinitionLoader {
         // How long live keeps each NPC after its death animation (rsprox captures).
         const capturedDeaths = (this.readOptional(directory, "npc-captured-death-ticks.json")?.npcs ?? {}) as Record<string, CapturedDeath>;
         const deathTicksBySeq = deathTicksBySequence(capturedDeaths);
+        // Ticks from removal to return, measured in recordings (docs/npc-respawns.md).
+        const capturedRespawns = (this.readOptional(directory, "npc-captured-respawns.json")?.npcs ?? {}) as Record<string, { ticks?: number }>;
         let capturedDeathTicks = 0;
         let sequenceDeathTicks = 0;
         let capturedAnimations = 0;
@@ -549,6 +553,7 @@ export class NpcDefinitionLoader extends DefinitionLoader {
             ...Object.keys(launchGraphics),
             ...Object.keys(projectileArcs),
             ...Object.keys(capturedDeaths),
+            ...Object.keys(capturedRespawns),
         ]);
         let applied = 0;
         let mismatched = 0;
@@ -597,6 +602,7 @@ export class NpcDefinitionLoader extends DefinitionLoader {
                     attackStyle: stat.attackStyle ?? definition.getAttackStyle(),
                     meleeAttackStyle: stat.meleeAttackStyle ?? definition.getMeleeAttackStyle(),
                     slayerLevel: stat.slayerLevel ?? definition.getSlayerLevel(),
+                    slayerXp: stat.slayerXp ?? definition.getSlayerXp(),
                 });
                 applied++;
             } else if (stat) {
@@ -615,7 +621,8 @@ export class NpcDefinitionLoader extends DefinitionLoader {
             }
             if (projectileArcs[key]) definition.projectileArc = projectileArcs[key];
 
-            const respawn = animationFile.npcs?.[key]?.respawn;
+            // A hand-set respawn wins, then the recorded one; the definition's 25 otherwise.
+            const respawn = animationFile.npcs?.[key]?.respawn ?? capturedRespawns[key]?.ticks;
             if (Number.isInteger(respawn) && respawn >= 0) definition.setRespawn(respawn);
 
             const huntRange = animationFile.npcs?.[key]?.huntRange;

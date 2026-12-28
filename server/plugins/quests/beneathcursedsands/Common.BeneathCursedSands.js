@@ -115,7 +115,7 @@ const NPC = Object.freeze({
   PRIEST_SCENE: 11481, PRIEST: 11480, CHAMPION_SCENE: 11482, CHAMPION: 11483, CHAMPION_SWARM: 11484, CHAMPION_RIFT: 11485,
   CROCODILE: 11512, // bcs_crocodile, Roger (shown 11513 at lily_type 1)
   OSMAN_SCENE: 11487, OSMAN: 11488, // bcs_osman_postfight (multinpc 11486)
-  OSMAN_CAMP: 4201, SELIM: 4275, // bcs_osman_camp, bcs_selim (shown through 11486 / 11489)
+  OSMAN_CAMP: 4201, SELIM: 4275, SELIM_SHOWN: 11489, // bcs_osman_camp, bcs_selim (shown through 11486 / 11489)
   HIGH_PRIEST_NOSPOTS: 11605,
   AKH_SPAWNING: 11491, AKH_SCENE: 11490, AKH: 11492, AKH_CHARGING: 11493, AKH_SHADOW: 11462,
   ENDING_PRIEST: 11503, ENDING_HIGH_PRIEST: 11502, KEMESIS: 11501, JABARI: 11500, COENUS: 11499,
@@ -180,6 +180,7 @@ const BURNERS_ATTRIBUTE = "quest.beneath_cursed_sands.burners";
 const RIDDLE_ATTRIBUTE = "quest.beneath_cursed_sands.riddle";
 
 const ObstacleRunner = require("../../skills/agility/ObstacleRunner.Agility");
+const { playsOwnSong } = require("../QuestScenes");
 const LINES = require("./data/lines.json").lines;
 
 function createCommon(api) {
@@ -347,9 +348,11 @@ function createCommon(api) {
   const message = (player, text) => player.sendMessage(text);
   /**
    * A scripted track (the scenes' and the fights', e.g. Thrall of the Devourer at t3648, t5092 and t8746): sent, and
-   * the session's current track, so a jingle resumes it.
+   * the session's current track, so a jingle resumes it. In Area mode only (ours): in Single and Shuffle nothing would
+   * bring the player's own song back.
    */
   function song(player, id) {
+    if (playsOwnSong(api, player)) return;
     player.getSession?.()?.setCurrentMusicTrack?.(id);
     player.getPacketSender().sendSong(id);
   }

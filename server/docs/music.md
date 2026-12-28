@@ -36,11 +36,15 @@ no map of their own (the Ardent Ocean's, for All Aboard and Set Sail), resolving
 `{{Map polygon|…}}` islands as holes. `UNMAPPED_AREAS` adds the areas no Wiki map draws, under the
 Wiki's own: the Wilderness bosses' lairs and the Escape Caves ("A Dangerous Game", as captured), each
 Tombs of Amascut path's puzzle room (its Test of track, which the Wiki's track pages place in that
-path) and the Sorceress's Garden's centre, the fountain between its four seasonal gardens. Impulses
+path), the Sorceress's Garden's centre, the fountain between its four seasonal gardens, the Corporeal
+Beast's lair most players go to (plane 2, 128 tiles south of the copy the Wiki maps) and Fossil
+Island's Wyvern Cave (the Wiki maps it a plane above its floor). Impulses
 is painted over Zanaris around its crop circle, the server's only one (ours: within 3 tiles; live
 plays it beside any active crop circle).
-A private area's `getMusicTrack` hook names its track instead: a player-owned house, whose rooms
-sit at allocated tiles outside every map area, plays Home Sweet Home ("inside a Player-owned house.").
+An area's `getMusicTrack` hook names its track instead. Private areas: a player-owned house, whose
+rooms sit at allocated tiles outside every map area, plays Home Sweet Home ("inside a Player-owned
+house."), and a Hespori fight A Thorn in My Side while it lasts. A world area: Dondakan's mine plays
+In Between once Between a Rock... is done.
 
 Content in an instance or private area gives its music through `getMusicTrack`, not `sendSong`.
 On entry, the session plays the music area of the tile under the player (the copied tile in an
@@ -49,7 +53,9 @@ keeps the song. The hook is asked every tick, so it can follow the content's sta
 it returns changes, the session plays the new one and unlocks it, and when it ends Area mode goes on
 as for any area track (Area shuffle below). For a boss, return the arrival track or silence (`Music.SILENCE_TRACK`)
 until the fight starts and the fight's track while it lasts, and send no song from the fight
-itself. Examples: the Nightmare Zone dream, Chambers of Xeric's floors, Phantom Muspah's lair, the
+itself. An area with a playlist of its own (`getMusicTracks`) starts its first
+track on entry, unless its `keepsPlayingSong` says the song the player came with plays on to its end, as
+upstairs in the Tower of Life after the quest. Examples: the Nightmare Zone dream, Chambers of Xeric's floors, Phantom Muspah's lair, the
 Leviathan's island, Duke Sucellus's asylum, the Nightmare's dream and the Grotesque Guardians' roof.
 Like any area track, these play only in Area mode. Shuffle and Single keep the player's own music,
 and entering still unlocks the track. Ours: every capture of these areas is in Area mode, and the
@@ -153,7 +159,7 @@ All Settings' music player track colours (locked, unlocked, playing, unavailable
 As captured (rsprox 236/03934, 236/03935): the Area, Shuffle and Single buttons send "You are now
 using the area music mode." (shuffle, single) and the mode; switching to Shuffle lets the playing
 track finish. Skip Track, in Shuffle mode only, starts another track at once with the default
-fades. A Shuffle track ends as an area track does (silence with fade-out speed 20, then the next
+fades, or none from silence. A Shuffle track ends as an area track does (silence with fade-out speed 20, then the next
 two ticks later with zero fades, as captured on a playlist), and the next is a random unlocked,
 released track other than the one that ended (`music:shuffle-track`). Shuffle ignores music areas,
 though entering one still unlocks its tracks. Ours: a Single track switched to Shuffle gets its
@@ -189,14 +195,30 @@ says which of an area's tracks is its default.
 
 ## Jingles and fades
 
-As captured (rsprox revs 236-239, 1,584 jingles): a region change sends the track with the
-MidiSongV2 defaults 0/60/60/0 (fade-out delay and speed, fade-in delay and speed, in 20 ms client
-cycles), and every jingle is preceded on the same tick by the current track with all four fades 0.
-No song packet follows most jingles: the client cuts the track, plays the jingle and resumes the
-track itself when the jingle ends; a song packet that arrives meanwhile is the track to resume.
-`PacketSender.sendSong(id, fades?)` sends the defaults, and `sendJingle(id)` sends the session's
-current track (`PlayerSession.getCurrentMusicTrack()`) with zero fades before the jingle. The jingle
-packet's 24-bit length field is left as the old callers pass it; the client no longer reads it.
+As captured (rsprox revs 223-243), a song's fades (fade-out delay and speed, fade-in delay and speed,
+in 20 ms client cycles) depend on the song before it. From one song to another they are the MidiSongV2
+defaults 0/60/60/0. After silence (track 147), and for the first song of a login, all four are 0.
+Silence fades the last song out with 0/50/0/0, 0/20/0/0 when a track has ended, and 0/0/0/0 right
+before a jingle or when the music restarts. `PacketSender.sendSong(id, fades?)` without `fades` lets the
+session pick them the same way (`PlayerSession.songFades`), with 0/50/0/0 for every silence; area songs
+do so too. Fades a plugin names are kept.
+
+Live sends silence with all four fades 0 on the same tick before a jingle (40,277 of 40,282), and the
+song again later, without fades: 235/04294 has both at tick 17595 and the song back at 17602. Ours, a
+known difference: `sendJingle(id)` sends the session's current track
+(`PlayerSession.getCurrentMusicTrack()`) with zero fades before the jingle. The client cuts the track,
+plays the jingle and resumes the track itself when the jingle ends; a song packet that arrives meanwhile
+is the track to resume. That sounds as live does: in 12 recordings with sound on, live's song comes back
+as the jingle ends (86 of 104 jingles; the others were cut short by another jingle or an area change, or
+the song came at another moment, and none stayed silent). With the music or master volume at 0 live
+mostly sends no song until the next area change, so a muted recording doesn't show when music returns.
+
+After a plugin's own silence and a jingle, a song that comes while the jingle plays starts without fades.
+Once the jingle has ended the area track is playing again, and the next song has the usual fades (0/60/60/0,
+27 of 27; rsprox 240/911378 ticks 5534, 5547 and 5580). A later jingle, such as a level's, then plays over
+that track, so the song after it fades in too. `Music.jingleTicks` has the lengths, from
+`data/definitions/jingle-lengths.json` (the length field of recorded jingle packets), or else the caller's.
+Without either, the next song starts without fades. The client no longer reads the packet's length field.
 
 When the music volume varp (168) rises from 0, live sends track 147 (silence) with zero fades on that
 tick and the area track with zero fades on the next (17 captured sessions), so the track starts over;

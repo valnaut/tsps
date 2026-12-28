@@ -3,16 +3,18 @@
 /**
  * Superior Slayer monsters (data/slayer-superiors.json): with Bigger and Badder unlocked and
  * not toggled off (slayer_toggleoff_superiormobs), an on-task kill ("slayer:task-kill" from
- * Tasks.Slayer.js) spawns the monster's superior where it died, 1 time in 200, attacking the
- * player (a Shadow Wyrm waits burrowed to be attacked). A superior gives ten times its hitpoints in Slayer XP, on task or not (on task through
- * the task's kill, so Mortimer's XP modifier counts it), and rolls the superior unique tables
- * (Mortimer's superior unique modifier raises their chance). A slain superior brings another
- * only when content gives it a chance ("slayer:superior-again").
+ * Tasks.Slayer.js) spawns the monster's superior where it died, 1 time in 200. It waits to be
+ * attacked, unless it is one of the data's `attacksFirst` (rsprox 01862: the Basilisk Sentinel is not). A superior gives its own Slayer XP
+ * (Experience.Slayer.js; ten times its hitpoints when nothing tells it), on task or not (on task through the task's kill, so Mortimer's XP modifier counts
+ * it), and rolls the superior unique tables (Mortimer's superior unique modifier raises their
+ * chance). A slain superior brings another only when content gives it a chance
+ * ("slayer:superior-again"). One its player ignores or leaves behind goes (docs/slayer.md).
  */
 const DATA = require("../data/slayer-superiors.json");
 const Data = require("./Data.Slayer");
 const State = require("./State.Slayer");
 const Tasks = require("./Tasks.Slayer");
+const { ownXp } = require("./Experience.Slayer");
 
 let api = null;
 let core = null;
@@ -27,6 +29,15 @@ const spawnedFrom = new WeakMap();
 const UNIQUE_TABLE_SIZE = 16;
 /** The source the unique rolls name on "drops:chance" { player, source, rules }. */
 const UNIQUES_SOURCE = "superior-slayer-monster";
+/** Each superior in the world, and the tick it appeared. */
+const standing = new Map();
+const attacksFirst = new Set(DATA.attacksFirst);
+/** Unfought this long, one leaves (rsprox 911856 tick 2487, 921402 tick 13609, 921119 tick 19629). */
+const IGNORED_TICKS = 200;
+/** How often one looks for its player (Wiki: every 30 seconds). */
+const CHECK_TICKS = 50;
+/** Ours: a player further off than this has left it. */
+const NEAR_TILES = 15;
 const superiorNames = new Set(Object.values(DATA.superiors).map((name) => name.toLowerCase()));
 
 function init(pluginApi) {
@@ -73,14 +84,59 @@ function superiorForTask(task) {
   return null;
 }
 
-/**
- * A spawned superior goes for its player, unless content has it wait for them
- * ("slayer:superior-engages" { player, superior, attacks }: a Shadow Wyrm spawns burrowed).
- */
-function engage(player, superior) {
-  const event = { player, superior, attacks: true };
-  api.emitCustomEvent("slayer:superior-engages", event);
-  if (event.attacks) superior.getCombat?.()?.attack?.(player);
+/** Whether a superior's player is still about: logged in, and in view of it. */
+function playerNear(superior) {
+  const player = superior.getOwner();
+  return player.isRegistered() && player.getPrivateArea() === superior.getPrivateArea()
+    && player.getLocation().isViewableFromWithin(superior.getLocation(), NEAR_TILES);
+}
+
+/** A superior leaves once it has gone unfought for two minutes, or when a check finds its player gone. */
+function watch(superior) {
+  standing.set(superior, core.World.getProcessCycle());
+  let ticks = 0;
+  let alone = false;
+  core.TaskManager.submit(new (class SuperiorLeaves extends core.Task {
+    constructor() { super(1, superior); }
+    execute() {
+      if (!superior.isRegistered() || superior.isDyingFunction()) { this.stop(); return; }
+      ticks++;
+      const unfought = Math.min(ticks, superior.getCombat().ticksSinceAttackedByPlayer());
+      if (ticks % CHECK_TICKS === 0) alone = !playerNear(superior);
+      if (unfought < IGNORED_TICKS && !alone) return;
+      if (superior.getCombat().getHitQueue().hasPendingWork()) return; // a hit already on its way lands first
+      this.stop();
+      api.removeNpc(superior);
+    }
+    stop() {
+      super.stop();
+      standing.delete(superior);
+    }
+  })());
+}
+
+/** A player back before the next check finds their superior still theirs (Wiki, changes: 2017). */
+function returned({ player }) {
+  for (const superior of standing.keys()) {
+    const owner = superior.getOwner();
+    if (owner !== player && !owner.isRegistered() && owner.getUsername() === player.getUsername()) superior.setOwner(player);
+  }
+}
+
+/** Whether an earlier kill's superior still stands for the player: no other comes then (Wiki; two may on one tick). */
+function hasOne(player) {
+  for (const [superior, cycle] of standing) {
+    if (superior.getOwner() === player && !superior.isDyingFunction() && cycle !== core.World.getProcessCycle()) return true;
+  }
+  return false;
+}
+
+/** A superior has appeared for `player`: most wait to be attacked (Wiki; rsprox 971176 tick 28282, 921943 tick 1665). */
+function appeared(player, superior) {
+  watch(superior);
+  if (attacksFirst.has(npcName(superior).toLowerCase())) superior.getCombat().attack(player);
+  // The others start no fight, whatever their definition says (King kurask, Ancient custodian).
+  else superior.isAggressiveTo = () => false;
 }
 
 /** Spawns a task's superior beside the player (::superior). */
@@ -91,7 +147,7 @@ function spawnForTask(player, task) {
   const superior = api.spawnNpc({ id, x: at.getX() + 1, y: at.getY(), z: at.getZ(), owner: player });
   if (!superior) return null;
   player.sendMessage(DATA.message);
-  engage(player, superior);
+  appeared(player, superior);
   return superior;
 }
 
@@ -133,13 +189,19 @@ function tableBoost(table, rules) {
   return rules.reduce((boost, rule) => (names.some((name) => rule.pattern.test(name)) ? boost * rule.multiplier : boost), 1);
 }
 
+/** A superior's Slayer XP, by the id it died as. */
+function superiorXp(npc, npcId = npc.getId()) {
+  const definition = npc.getCurrentDefinition?.() ?? npc.getDefinition();
+  return ownXp(npcId, definition) ?? definition.getHitpoints() * DATA.xpPerHitpoint;
+}
+
 /**
- * "slayer:task-kill" { player, npc, xp }: a superior's own XP (npcKilled) replaces the task's
+ * "slayer:task-kill" { player, npc, npcId, xp }: a superior's own XP (npcKilled) replaces the task's
  * (taskXp is what the completion message counts); a normal monster may bring its superior.
  */
 function taskKillEvent(event) {
   if (isSuperior(event.npc)) {
-    event.xp *= DATA.xpPerHitpoint;
+    event.xp = superiorXp(event.npc, event.npcId);
     onTaskKills.add(event.npc);
     return;
   }
@@ -147,7 +209,7 @@ function taskKillEvent(event) {
 }
 
 function taskKill({ player, npc }, random = Math.random) {
-  if (isSuperior(npc)) return null;
+  if (isSuperior(npc) || hasOne(player)) return null;
   const rule = spawnRule(player, npc);
   if (!rule.unlocked) return null;
   const id = resolve().get(npcName(npc).toLowerCase());
@@ -155,14 +217,14 @@ function taskKill({ player, npc }, random = Math.random) {
   return spawnWhereDied(player, npc, id, npc.getId?.());
 }
 
-/** Superior `id` where `npc` died, going for the player (engage); `fromId` is the monster whose table it rolls. */
+/** Superior `id` where `npc` died; `fromId` is the monster whose table it rolls. */
 function spawnWhereDied(player, npc, id, fromId) {
   const at = npc.getLocation();
   const superior = api.spawnNpc({ id, x: at.getX(), y: at.getY(), z: at.getZ(), owner: player });
   if (!superior) return null;
   if (Number.isInteger(fromId)) spawnedFrom.set(superior, fromId);
   player.sendMessage(DATA.message);
-  engage(player, superior);
+  appeared(player, superior);
   api.emitCustomEvent("slayer:superior-spawned", { player, npc, superior });
   return superior;
 }
@@ -189,14 +251,13 @@ function normalIdOf(superior) {
 }
 
 /** A superior's Slayer XP off task (on task, the task's kill gave it). */
-function npcKilled({ killer, npc }) {
+function npcKilled({ killer, npc, npcId }) {
   if (!killer?.isPlayer?.() || !isSuperior(npc)) return;
   // "slayer:superior-killed" { player, npc }: a superior killed, on task or off (a league's "Defeat 25 Superior slayer monsters").
   api.emitCustomEvent("slayer:superior-killed", { player: killer, npc });
   superiorAgain(killer, npc);
   if (onTaskKills.has(npc)) return;
-  const hitpoints = (npc.getCurrentDefinition?.() ?? npc.getDefinition()).getHitpoints();
-  killer.getSkillManager().addExperiences(core.Skill.SLAYER, hitpoints * DATA.xpPerHitpoint);
+  killer.getSkillManager().addExperiences(core.Skill.SLAYER, superiorXp(npc, npcId));
 }
 
 /** 1 in this many per unique table (Wiki): lower for superiors that need more Slayer. */
@@ -248,6 +309,11 @@ function answerIsSuperior(request) {
   if (request?.npc && isSuperior(request.npc)) request.superior = true;
 }
 
+/** "combat:not-owner": a player attacks another's superior (rsprox 01862 tick 11449, 910263). */
+function notTheirs(refusal) {
+  if (isSuperior(refusal.npc)) refusal.message = DATA.notYours;
+}
+
 function describeEncounters({ npcIds }) {
   for (const id of resolve().values()) npcIds.add(id);
 }
@@ -256,8 +322,10 @@ function attach(pluginApi) {
   pluginApi.onCustomEvent("bestiary:encounters", describeEncounters);
   pluginApi.onCustomEvent("slayer:task-kill", taskKillEvent);
   pluginApi.onCustomEvent("slayer:is-superior", answerIsSuperior);
+  pluginApi.onCustomEvent("combat:not-owner", notTheirs);
   pluginApi.onCustomEvent("npc-drops:add", addUniques);
   pluginApi.onNpcDeath(npcKilled);
+  pluginApi.onPlayerLogin(returned);
 }
 
 module.exports = { init, attach, taskKill, npcKilled, superiorAgain, rollUniques, uniqueChance, isSuperior, resolve, superiorForTask, spawnForTask, normalIdOf, addUniques };

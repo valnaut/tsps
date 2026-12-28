@@ -10,7 +10,7 @@ const h = require("./quest-capture-harness.cjs");
 
 const KEY = "zogre_flesh_eaters";
 const S = { STARTED: 2, BARRICADE: 3, SITHIK: 4, POTION: 6, PERMANENT_SPELL: 8, GIVEN_KEY: 10, KILLED: 12, COMPLETE: 14 };
-const V = { PRISM_SEARCH: 488, TRANSFORMED: 495, BARRICADE: 496, SKELETON: 503, PRISM_SOLD: 504, CUT_SCENE: 505, SOLD_BALM: 502 };
+const V = { PRISM_SEARCH: 488, TRANSFORMED: 495, BARRICADE: 496, SKELETON: 503, PRISM_SOLD: 504, CUT_SCENE: 505, SOLD_BALM: 502, CURE_TOLD: 498 };
 const SEARCH = "quest.zogre_flesh_eaters.search";
 const SKELETON = "quest.zogre_flesh_eaters.skeleton";
 const MESBOX = 229;
@@ -296,6 +296,39 @@ test("the skeleton: a smoke puff, the zombie a tick later with its line and 503 
   assert.ok(messages(f).includes("You find nothing on the corpse."), "tick 495");
 });
 
+test("the backpack goes only as its things come: a closed first box loses nothing (as recorded)", async (t) => {
+  const f = actor(t, { at: [2437, 9459, 2], stage: S.BARRICADE });
+  const pack = f.player.getInventory();
+  pack.add(new h.core.Item(I.RUINED_BACKPACK, 1), false);
+  const open = () => f.connection.dispatch([{ type: "inventory_action", slot: pack.getItems().findIndex((item) => item?.getId() === I.RUINED_BACKPACK), itemId: I.RUINED_BACKPACK, widgetId: 149 << 16, option: "Open" }]);
+  h.ticks(f, 3);
+  await open();
+  h.tick(f);
+  await until(f, "Just before you open");
+  assert.equal(pack.contains(I.RUINED_BACKPACK), true);
+  f.player.getPacketSender().sendInterfaceRemoval();
+  assert.equal(pack.contains(I.RUINED_BACKPACK), true);
+  await open();
+  await until(f, "Just before you open");
+  await h.continueLine(f);
+  h.ticks(f, 2);
+  for (const id of [I.DRAGON_INN_TANKARD, I.KNIFE, I.ROTTEN_FOOD]) assert.equal(pack.contains(id), true);
+  assert.equal(pack.contains(I.RUINED_BACKPACK), false);
+});
+
+test("a full pack keeps the backpack closed instead of losing it", async (t) => {
+  const f = actor(t, { at: [2437, 9459, 2], stage: S.BARRICADE });
+  const pack = f.player.getInventory();
+  pack.add(new h.core.Item(I.RUINED_BACKPACK, 1), false);
+  pack.add(new h.core.Item(I.LOBSTER, pack.getFreeSlots()), false);
+  h.ticks(f, 3);
+  await f.connection.dispatch([{ type: "inventory_action", slot: 0, itemId: I.RUINED_BACKPACK, widgetId: 149 << 16, option: "Open" }]);
+  h.tick(f);
+  assert.ok(f.messages.some((m) => m.text.startsWith("You don't have enough room")));
+  assert.equal(pack.contains(I.RUINED_BACKPACK), true);
+  assert.equal(pack.contains(I.DRAGON_INN_TANKARD), false);
+});
+
 test("the coffin lid: the box, two held grunts 3 ticks apart, then the failure (Strength drained) or 488 = 3 (ticks 591-664)", async (t) => {
   const random = Math.random;
   t.after(() => { Math.random = random; });
@@ -473,6 +506,16 @@ test("Sithik speaks with his ogre chathead while the potion holds, the man's bef
   const man = actor(t, { at: [2591, 3105, 1], stage: S.GIVEN_KEY, attributes: { "quest.zogre_flesh_eaters.transformed": true } });
   await h.clickObject(man, 6887, [2591, 3103]);
   assert.equal(sithikHead(man), N.SITHIK_INTS, "a man again once Grish has the key (495 = 2)");
+});
+
+test("Sithik's answer about the disease sends 498 = 1 (rsprox 243/975313 tick 1422)", async (t) => {
+  const f = actor(t, { at: [2591, 3105, 1], stage: S.PERMANENT_SPELL, attributes: { "quest.zogre_flesh_eaters.transformed": true } });
+  await h.clickObject(f, 6887, [2591, 3103]);
+  await until(f, "How do I get rid of the disease?");
+  assert.equal(varbit(f, V.CURE_TOLD) ?? 0, 0, "not before he is asked");
+  await h.choose(f, "How do I get rid of the disease?");
+  await until(f, "My research shows");
+  assert.equal(varbit(f, V.CURE_TOLD), 1, "thzfe_makecuredisease");
 });
 
 test("the quest teaches the balm and brutal arrows through Sithik and the comp bow through Grish (Wiki; issue 6283)", async (t) => {

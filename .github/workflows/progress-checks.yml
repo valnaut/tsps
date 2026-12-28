@@ -1,0 +1,27 @@
+name: Progress checks
+
+on:
+    pull_request:
+        paths:
+            - 'docs/progress/**'
+            # Read by the ledger check.
+            - 'docs/parity/**'
+            - 'scripts/**'
+            - '.github/workflows/progress-checks.yml'
+
+permissions:
+    contents: read
+
+jobs:
+    check:
+        if: github.repository == 'RSPSApp/tsps'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+            - run: node scripts/check-content-progress.mjs
+            - run: node scripts/check-parity-ledger.mjs
+            - run: node --test scripts/collect-progress-notes.test.cjs
+            - run: node --test scripts/check-parity-ledger.test.cjs

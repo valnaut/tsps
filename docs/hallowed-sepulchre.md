@@ -32,6 +32,7 @@ The shop ("Mysterious Hallowed Goods", 1455) is generated data, and `Shopkeepers
 
 - **The lobby stairs (38452).**
   - Before the Stranger's tutorial (varbit 10408), he stops you.
+  - The first talk ends with five crystal shards (varbit 10445). Ours: with no room for them he keeps them, "You don't have enough inventory space.", and the next talk hands them over (`minigame-full-pack.test.cjs`). No recording shows this case.
   - After it, the warning box shows, then "Are you sure you wish to enter?" with "Yes." / "Yes, and don't ask again." / "No.". The second option saves varbit 10409.
   - 52 Agility is needed. `pluginConfig` `"HallowedSepulchre:agilityRequirements": false` drops this check and the floor stairs' (default `true`).
 - **Each floor.**
@@ -86,6 +87,7 @@ Each floor finds its traps among the cache map's locs in its own instance. Every
 - **Fire (Wizard statues).**
   - Floors 1-2: 38409-38412 fire every 8 ticks; 38413-38415 never fire.
   - Floors 3-5: each statue tile is in group A, B or both (a table from the recordings).
+  - Floor 4's north corridor (blasts x 2518-2537, y 5877-5879) has a cycle of its own, 40 ticks: neighbours take turns, so each tile rests through one burn in three and a player runs from rest to rest. Recorded in rsprox 227/910631: all three visits, every burn on the floor explained.
   - Each statue burns the blast tile in front of it (38427), two ticks after its ready.
   - Standing on the blast as it starts is a hit; stepping onto it while it burns is a hit the tick after.
   - The statue's and blast's animations are sent every tick, idle between attacks.

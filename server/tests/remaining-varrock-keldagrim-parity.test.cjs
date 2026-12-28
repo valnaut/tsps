@@ -11,6 +11,7 @@ const { DialogueManager } = require('../dist/game/model/dialogues/DialogueManage
 const { CachePipeline } = require('../dist/game/cache/CachePipeline');
 const { NpcDefinitionLoader } = require('../dist/game/definition/loader/impl/NpcDefinitionLoader');
 const runtime = require('../plugins/quests/QuestRuntime');
+const freeToAct = require('./free-to-act.cjs');
 const { ItemOnGroundManager } = require('../dist/game/entity/impl/grounditem/ItemOnGroundManager');
 const { Inventory } = require('../dist/game/model/container/impl/Inventory');
 const { TaskManager } = require('../dist/game/task/TaskManager');
@@ -47,7 +48,11 @@ function harness(name) {
         submit(task) { task.setRunning(true); tasks.push(task); },
         cancelTasks(key) { tasks.filter(task => task.key === key).forEach(task => task.stop()); },
       },
-      ObjectManager: { register: object => objects.push(object), deregister: object => { const i = objects.indexOf(object); if (i >= 0) objects.splice(i, 1); } },
+      ObjectManager: {
+        register: object => objects.push(object), deregister: object => { const i = objects.indexOf(object); if (i >= 0) objects.splice(i, 1); },
+        // The loc it gives way to is the map's own, which this list doesn't hold.
+        replaceInPlace: outgoing => { const i = objects.indexOf(outgoing); if (i >= 0) objects.splice(i, 1); },
+      },
       MapObjects: { ...core.MapObjects, get: () => null },
     },
     persistAttribute: noop,
@@ -127,7 +132,7 @@ function harness(name) {
     quests: runtime.getRegisteredQuests(),
     emit: (name, event) => (events[name] ?? []).forEach(fn => fn(event)),
     line(p, npcId, text) { const event = { player: p, npcId, text }; h.emit('npc-dialogue:line', event); return event; },
-    action(p, npcId, stepId) { const event = { player: p, npcId, stepId }; h.emit('npc-dialogue:action', event); return event; },
+    action(p, npcId, stepId) { const event = { player: p, npcId, stepId, startedOn: p.getLocation() }; h.emit('npc-dialogue:action', event); return event; },
     tick(count) { while (count-- > 0) [...tasks].forEach(task => task.tick()); },
     choose(p, text) {
       const prompt = p.prompt; assert.ok(prompt, `no menu for ${text}`);
@@ -185,6 +190,7 @@ function player() {
     getAttribute: key => attrs.get(key), setAttribute: (key, value) => attrs.set(key, value),
     getInventory: () => inv,
     getBanks: () => [{ getAmount: id => p.bank?.get(id) ?? 0 }],
+    getCarriedWeightGrams: () => inv.getItems().reduce((sum, item) => sum + core.ItemDefinition.forId(item.getId()).getWeight() * item.getAmount(), 0),
     getEquipment: () => ({ getItems: () => [], get: () => null, refreshItems: noop }),
     getPacketSender: () => packet, getDialogueManager: () => p.manager,
     getSkillManager: () => ({
@@ -201,7 +207,7 @@ function player() {
     setPositionToFace: noop, forceChat: noop, sendMessage: text => p.messages.push(text),
   };
   p.manager = new DialogueManager(p);
-  return p;
+  return freeToAct(p);
 }
 
 // ---------------------------------------------------------------- Giant Dwarf
@@ -330,9 +336,8 @@ test('Giant Dwarf boots need Thieving, support Telekinetic Grab and combine once
     p.items.set(I.RIGHT_BOOT, 1);
     const grab = { player: p, itemId: I.RIGHT_BOOT };
     h.emit('magic:telekinetic-grab', grab);
-    assert.equal(p.items.get(I.RIGHT_BOOT), 1, 'a successful grab keeps the boot');
   } finally { Math.random = originalRandom; }
-  h.action(p, N.DROMUND, 'TtgU-I');
+  // Wiki (Left boot): with both boots they turn into the pair by themselves.
   assert.equal(p.items.get(I.LEFT_BOOT), 0);
   assert.equal(p.items.get(I.RIGHT_BOOT), 0);
   assert.equal(p.items.get(I.EXQUISITE_BOOTS), 1);
@@ -547,6 +552,10 @@ test('Giant Dwarf director named dispatch handles company3 tasks and join, and d
   task.items.set(itemId, amount);
   h.line(task, N.BLUE_OPAL_DIRECTOR_2, "I've completed your task! Here are your bars!");
   assert.equal(task.attrs.get('quest.giant_dwarf.points'), 92);
+  const invitation = 'Have you ever considered joining the [company name], [player name]? You would truly make a marvelous member.';
+  assert.equal(h.line(task, N.BLUE_OPAL_DIRECTOR_2, invitation).skip, true, 'no invitation the director would then refuse');
+  task.attrs.set('quest.giant_dwarf.points', 100);
+  assert.notEqual(h.line(task, N.BLUE_OPAL_DIRECTOR_2, invitation).skip, true, 'invited at 100 points');
 
   const join = player(); h.quest.setStage(join, 30);
   join.attrs.set('quest.giant_dwarf.company', 3);
@@ -561,7 +570,7 @@ test('Giant Dwarf director named dispatch handles company3 tasks and join, and d
   h.continueUntil(join, () => Boolean(join.prompt));
   h.choose(join, 'I would support you.');
   h.continueUntil(join, () => Boolean(join.prompt));
-  h.choose(join, 'Yes! Long live the [company name]!');
+  h.choose(join, 'Yes! Long live the Blue Opal!');
   h.continueUntil(join, () => h.quest.getStage(join) === 40);
   assert.equal(h.quest.getStage(join), 40, 'director support advances to the meeting stage');
 });
@@ -679,7 +688,7 @@ const baseArea = p => (p.getArea()?.getName?.() === DOV_BASE_AREA ? p.getArea() 
 /** The quest's own "is a cutscene playing" answer: its world-input guard refuses clicks exactly while one is. */
 function inScene(h, p) {
   const event = { player: p, packet: { type: 'object_option' }, handled: false };
-  hookNamed(h.events['player:world-input'], 'protect')(event);
+  hookNamed(h.events['player:world-input'], 'hold')(event);
   return event.handled;
 }
 /** Continue as the client's click does (DialogueManager.handleResume): a held line cannot be continued. */
@@ -2015,7 +2024,7 @@ test('Defender of Varrock second balcony cutscene ends at 28, and the ladder the
   for (let i = 0; i < 7; i++) assert.ok(cont(p), `line ${i + 1}`);
   assert.deepEqual(songs(p).slice(before), [D.silence], 'the track stops for Zemouregal\'s last line (2012)');
   assert.ok(cont(p));
-  assert.deepEqual(songs(p).slice(before), [D.silence, B.music], 'and is back for the player\'s');
+  assert.equal(area.getMusicTrack(p), B.music, 'and is back for the player\'s');
   assert.equal(h.quest.getStage(p), 26);
   assert.ok(cont(p), 'the ninth and last line');
   assert.equal(h.quest.getStage(p), 28, 'the second balcony sends the player to Varrock');
@@ -2180,7 +2189,7 @@ test('Defender of Varrock palace, Ramarno, the Dream Theatre and the invaded pal
   assert.deepEqual(zemouregal[0].animations, [Z.appear]);
   assert.deepEqual(arrav[0].animations, [D.arrav.vanish]);
   assert.ok(p.log.some(row => row[0] === 'sendJingle' && row[1] === D.jingle), 'dream jingle 304');
-  assert.equal(songs(p).at(-1), D.silence);
+  assert.equal(area.getMusicTrack(p), D.zemouregalMusic, 'his song follows the jingle (rsprox 226/1636 t3492)');
   assert.ok(soundIds(p).includes(Z.appearSound));
   assert.equal(p.manager.getCurrent(), undefined);
   h.tick(2);

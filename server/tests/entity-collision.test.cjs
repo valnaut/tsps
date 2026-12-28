@@ -172,6 +172,47 @@ test("an NPC with somewhere to go raises its flag again each tick; one standing 
   assert.equal(stopped(mover, 0, 0), true);
 });
 
+/** Where `npc` stands after walking `ticks` ticks towards the tile. */
+function walk(npc, dx, dy, ticks) {
+  const queue = npc.getMovementQueue();
+  queue.setPursuitCheckpoint(at(dx, dy));
+  for (let i = 0; i < ticks; i++) queue.process();
+  return [npc.getLocation().getX() - X, npc.getLocation().getY() - Y];
+}
+
+test("a size-1 NPC goes round a corner a player or an NPC holds; a large one and a pet cut past it", (t) => {
+  // rsprox 243/923272 ticks 990-991: Lawgof steps north, then north-west, past a player to his west.
+  const beside = npcAt(t, 0, 0);
+  playerAt(t, 1, 0);
+  assert.deepEqual(walk(beside, 1, 1, 1), [0, 1], "past a player: north first");
+  assert.deepEqual(walk(beside, 1, 1, 1), [1, 1], "then on to its tile");
+  const behind = npcAt(t, 5, 0);
+  const standing = npcAt(t, 5, 1);
+  assert.deepEqual(walk(behind, 6, 1, 1), [6, 0], "past an NPC: east first");
+  assert.ok(standing.getMovementQueue().canWalkTo(at(6, 2)), "a held tile elsewhere stops nothing");
+  const pet = npcAt(t, 0, 10);
+  pet.setPet(true);
+  playerAt(t, 1, 10);
+  assert.deepEqual(walk(pet, 1, 11, 1), [1, 11], "a pet");
+  // Size 2 on (10,0): a diagonal step's next footprint leaves (12,0) and (10,2) out.
+  const large = npcAt(t, 10, 0, { id: NpcIdentifiers.UNICORN });
+  assert.equal(large.getSize(), 2);
+  playerAt(t, 12, 0);
+  assert.deepEqual(walk(large, 11, 1, 1), [11, 1], "a large NPC");
+});
+
+test("an NPC with both sides of a corner held waits, and walks on once one clears", (t) => {
+  const mover = npcAt(t, 0, 0);
+  const player = playerAt(t, 1, 0);
+  npcAt(t, 0, 1);
+  assert.deepEqual(walk(mover, 1, 1, 2), [0, 0]);
+  assert.equal(mover.getMovementQueue().wasBlockedByDynamicOccupancy(), true);
+  assert.equal(mover.getMovementQueue().wasRouteInvalidated(), false, "held by an actor: it keeps its route");
+  player.setLocation(at(3, 3));
+  mover.getMovementQueue().process();
+  assert.deepEqual([mover.getLocation().getX() - X, mover.getLocation().getY() - Y], [1, 0]);
+});
+
 test("the full flag stops players and ordinary NPCs, not an NPC outside entity collision", (t) => {
   npcAt(t, 1, 0, { flags: [NPC.BLOCKS_PLAYERS_FLAG] });
   const player = playerAt(t, 0, 1);
@@ -247,4 +288,75 @@ test("an NPC with the walk-through-NPCs flag steps onto NPCs, still holds its ti
   assert.equal(mover.canWalkThroughPlayers(), false);
   mover.removeFlag(NPC.WALK_THROUGH_NPCS_FLAG);
   assert.equal(stopped(mover, 1, 0), true, "without it, an ordinary NPC again");
+});
+
+/** An NPC only `owner` sees (a quest's personal spawn: api.spawnNpc({ owner, ownerOnly: true })). */
+function privateNpcAt(t, dx, dy, owner) {
+  const npc = npcAt(t, dx, dy);
+  npc.setOwner(owner);
+  npc.setOwnerOnly(true);
+  return npc;
+}
+
+test("a personal NPC is not stopped by another player's personal NPC, nor by a player who cannot see it", (t) => {
+  // Live 2026-12-22, A Ruff Situation: 40 players' own stray dogs and guards stood on the same tiles, and each
+  // dog waited behind the next for a step none of them could take, so only one player at a time could follow hers.
+  const owner = playerAt(t, 5, 5), other = playerAt(t, 6, 6);
+  const dog = privateNpcAt(t, 0, 0, owner);
+  privateNpcAt(t, 1, 0, other);
+  playerAt(t, 0, 1);
+  assert.equal(stopped(dog, 1, 0), false, "another player's personal NPC is not in this world for its owner");
+  assert.equal(stopped(dog, 0, 1), false, "a player who cannot see it does not stop it");
+});
+
+test("a personal NPC is still stopped by a shared NPC and by its owner's other personal NPCs", (t) => {
+  const owner = playerAt(t, 5, 5);
+  const dog = privateNpcAt(t, 0, 0, owner);
+  npcAt(t, 1, 0);
+  privateNpcAt(t, -1, 0, owner);
+  assert.equal(stopped(dog, 1, 0), true, "everyone sees the shared NPC");
+  assert.equal(stopped(dog, -1, 0), true, "the owner sees both");
+});
+
+test("a personal NPC is not stopped by its own owner, straight or on a diagonal's side", (t) => {
+  // Live 2026-12-22, A Ruff Situation: a player who clicked her dog from the north stood beside its first diagonal
+  // step of the route to the Cooks' Guild, and the dog waited for that step for good.
+  const owner = playerAt(t, 0, 1);
+  const dog = privateNpcAt(t, 0, 0, owner);
+  assert.equal(stopped(dog, 0, 1), false, "its owner's tile");
+  assert.equal(stopped(dog, 1, 1), false, "the diagonal past its owner");
+});
+
+test("a shared NPC is still stopped by a personal NPC: its owner sees both", (t) => {
+  const owner = playerAt(t, 5, 5);
+  const guard = npcAt(t, 0, 0);
+  privateNpcAt(t, 1, 0, owner);
+  assert.equal(stopped(guard, 1, 0), true);
+});
+
+test("a personal NPC fighting its owner is stopped by its owner, so a chase ends beside them (review #9197)", (t) => {
+  // A quest's own monster (an abyssal demon, a black demon) chasing its owner walked onto them once the owner no longer stopped it.
+  const owner = playerAt(t, 0, 1);
+  const demon = privateNpcAt(t, 0, 0, owner);
+  demon.getCombat().attack(owner);
+  assert.equal(demon.getCombat().getTarget(), owner, "fighting its owner");
+  assert.equal(stopped(demon, 0, 1), true, "its owner's tile");
+});
+
+test("an NPC a player cannot see lowers nobody's hold on the tiles it leaves (review #9197)", (t) => {
+  // Another player's dog walking across a standing player left that player's tile open to every ordinary NPC.
+  const owner = playerAt(t, 5, 5), stander = playerAt(t, 0, 1);
+  const mover = npcAt(t, 0, 0);
+  const dog = privateNpcAt(t, 1, 1, owner);
+  dog.setLocation(at(0, 1));
+  dog.setLocation(at(0, 2));
+  assert.equal(stopped(mover, 0, 1), true, "the player it crossed still stops an ordinary NPC");
+  // ...nor that of another player's personal NPC it crosses.
+  const other = playerAt(t, 6, 6);
+  const theirs = privateNpcAt(t, 2, 0, other);
+  const theirMover = privateNpcAt(t, 3, 0, other);
+  dog.setLocation(at(2, 0));
+  dog.setLocation(at(2, 1));
+  assert.equal(stopped(theirMover, 2, 0), true, "their own NPC still holds its tile for them");
+  assert.equal(theirs.getLocation().getX(), X + 2);
 });

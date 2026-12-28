@@ -23,10 +23,6 @@
  * The attacks first come ~49 ticks after Tempoross surfaces, then every 50-55 ticks, wave and
  * lightning in turn. Wiki: none at or below 10% energy; a wave puts out every fire; standing in a
  * fire costs items every 2 ticks; dousing gives 40 points.
- *
- * The fire's Douse has to be claimed through the attack-option hook: Royal Titans registers
- * "Douse" with `registerNpcCombatOption`, so core routes every Douse click as an attack before
- * NPC interaction hooks run (found in-game: the click produced CANT_ATTACK_IN_AREA).
  */
 
 const Shared = require("./Shared.Tempoross");
@@ -79,6 +75,13 @@ const BETWEEN_CRATES = (() => {
 const betweenCrates = (location) => BETWEEN_CRATES.has(`${location.getX()},${location.getY()}`);
 
 /**
+ * The ticks a knocked-down player takes no step: down, still down, and up on the third. None of the 94 players
+ * seen knocked down in six rsprox.com recordings moves sooner (0e9d7f0cbea341f4b39a64ff2903516f t321-323). Ours: a
+ * walk clicked meanwhile is kept, and begins after them.
+ */
+const KNOCKDOWN_TICKS = 3;
+
+/**
  * Knocks an untethered player down: the rev 241/242 captures show a same-tick relocation (not a
  * walk) up to `wavePush.tiles` along the eight-way octant away from the boss base, with
  * `human_knockdown_loop` and the player facing the boss. A player already at an edge stays put and
@@ -92,6 +95,7 @@ function wavePush(player, cove = coveOf(player)) {
   if (!destination || !cove) return false;
   const [bossX, bossY] = DATA.cove.boss;
   player.getMovementQueue().reset();
+  player.getMovementQueue().holdStepsFor(KNOCKDOWN_TICKS);
   if (!destination.location.equals(player.getLocation())) player.moveTo(destination.location);
   player.setPositionToFace(cove.tile([bossX, bossY, player.getLocation().getZ()]));
   Shared.animate(player, ANIM.KNOCKDOWN);
@@ -543,7 +547,7 @@ function douse(event) {
   player.getInventory().delete(ITEM.BUCKET_OF_WATER, 1);
   player.getInventory().adds(ITEM.BUCKET, 1);
   player.getInventory().refreshItems();
-  player.sendMessage("You extinguish the fire.");
+  Shared.spam(player, "You extinguish the fire.");
   cove.fight.addPoints(player, DATA.points.douse);
   CombatAchievements.doused(cove.fight, player);
   cove.fight.attacks.extinguish(fire);
@@ -559,26 +563,8 @@ function waterOnFire(event) {
   douse({ player: event.player, npc: event.target });
 }
 
-/**
- * Royal Titans registers "Douse" with `registerNpcCombatOption`, so core routes our fire's
- * Douse through the attack-option hook before any NPC interaction hook. Claim it here while
- * the NPC is one of our fires; other Douse NPCs (the Titans) fall through.
- */
-function fireCombatOption(event) {
-  if (event?.npc?.getId?.() !== NPC.FIRE) return;
-  const actions = event.npc.getCurrentDefinition?.(event.player)?.getActions?.() ?? [];
-  if (String(actions[event.clickType - 1] ?? "").toLowerCase() !== "douse") return;
-  if (!coveOfNpc(event.npc)?.fight?.attacks.fireOf(event.npc)) return;
-  event.handled = true;
-  untetherFor(event.player);
-  event.player.getMovementQueue().walkToEntity(event.npc, () => {
-    douse({ player: event.player, npc: event.npc });
-  }, 1, false, true);
-}
-
 function attachAttacks(api) {
   api.onNpcInteraction("<col=00ffff>Fire</col>", { Douse: douse });
-  api.onNpcAttackOption(fireCombatOption);
   api.onItemOnNpc(waterOnFire);
 }
 

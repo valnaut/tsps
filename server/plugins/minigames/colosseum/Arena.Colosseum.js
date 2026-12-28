@@ -169,7 +169,7 @@ function dieInRun(event) {
 }
 
 /**
- * The death animation has started: whatever moves the player out next is that death. A first death that loses items
+ * The death has the player (the tick after the blow): whatever moves the player out next is that death. A first death that loses items
  * goes to Death's Office (its death hook can answer before dieInRun), and leaving the arena that way was ended as a
  * teleport: the run's Glory and the death on the scoreboard were lost.
  */
@@ -188,9 +188,15 @@ function returnToLobby({ player }) {
   player.moveTo(Shared.loc(Shared.LOBBY_RESPAWN));
 }
 
+/** A surge potion's wait stands still between two waves (Wiki); the Echo Sol Heredit fight has none before it. */
+function pauseSurge(query) {
+  const run = Run.runOf(query.player);
+  if (run && !run.echoToken && run.wave > 0 && (run.stage === "intermission" || run.stage === "starting")) query.paused = true;
+}
+
 module.exports = function registerColosseumArena(api) {
   Shared.bind(api);
-  api.persistAttribute(Run.ATTR_RUN);
+  api.persistAttribute(Run.ATTR_RUN, undefined, { boundToPlace: true });
   api.onNpcRoute(reachMinimus);
   api.onNpcInteraction("Minimus", { "Start-wave": startWave, Leave: leave });
   api.onInterfaceActionButton(MOD_BUTTONS, pickModifier);
@@ -200,8 +206,9 @@ module.exports = function registerColosseumArena(api) {
   api.onCustomEvent("player:world-input", refuseWorldInputWhileIntermission);
   api.onCustomEvent("player:world-input", refuseWalkWhileLocked);
   api.onCustomEvent("combat:npc-poison", noAutoVenom);
+  api.onCustomEvent("surge-potion:paused", pauseSurge);
   api.onPlayerDeath(dieInRun);
-  api.onCustomEvent("player:dying", dyingInRun);
+  api.onCustomEvent("player:death-held", dyingInRun);
   api.onPlayerLogin(returnToLobby);
 };
 

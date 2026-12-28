@@ -100,6 +100,7 @@ function makePlayer() {
     }),
     getSkillManager: () => ({
       addExperiences: (skill, amount) => xp.push([skill.getIndex(), amount]),
+      addExperience: (skill, amount) => xp.push([skill.getIndex(), amount]),
       getCombatLevel: () => 20,
       getCurrentLevel: () => prayer,
       getMaxLevel: () => 50,
@@ -108,6 +109,8 @@ function makePlayer() {
     }),
     getPacketSender: () => sender,
     getCombat: () => ({
+      getTarget: () => null,
+      getAttacker: () => null,
       getHitQueue: () => ({ addPendingDamage: (hits) => player.damage.push(...hits) }),
     }),
     getLocation: () => location,
@@ -179,11 +182,11 @@ function harness({ nativeActors = false, player = makePlayer() } = {}) {
   const fakeCore = {
     ...core,
     // Native actors run the real ticks (the grotto exit waits one). The fixture runs a delayed
-    // step at once (a revealed ghast's form, a scene's stage); tests/nature-spirit-capture times them.
-    TaskManager: nativeActors ? core.TaskManager : { submit: (task) => task.execute?.(), cancelTasks: noop },
+    // step at once (a revealed ghast's form, a scene's stage) but the ghast turning invisible again; tests/nature-spirit-capture times them.
+    TaskManager: nativeActors ? core.TaskManager : { submit: (task) => { if (task.delay < 50) task.execute?.(); }, cancelTasks: noop },
     World: { getObjects: () => worldObjects, getProcessCycle: () => clock.tick },
     MapObjects: { mapObjects: new Map(), getHash: (x, y, z) => `${x},${y},${z}` },
-    RegionManager: { loadMapFiles: noop },
+    RegionManager: { loadMapFiles: noop, blocked: () => false },
     GameObject: FakeGameObject,
     ObjectManager: {
       register: (object) => registered.push(object),
@@ -214,6 +217,8 @@ function harness({ nativeActors = false, player = makePlayer() } = {}) {
     onGroundItemPickup: (handler) => groundPickups.push(handler),
     onPlayerLogin: (handler) => logins.push(handler),
     onPlayerLogout: (handler) => logouts.push(handler),
+    // The death's animation comes first, then the death itself (NPCDeathTask).
+    onNpcDeathAnimation: (handler) => deaths.unshift(handler),
     onNpcDeath: (handler) => deaths.push(handler),
     onCustomEvent(key, handler) {
       const handlers = custom.get(key) ?? [];
@@ -322,6 +327,24 @@ function itemAction(h, event) {
 
 function death(h, npc) {
   for (const handler of h.deaths) handler({ npc, killer: h.player });
+  npc.setNpcTransformationId?.(-1); // NPCDeathTask
+}
+
+/** An invisible ghast by the player, with what a reveal asks of it; `form` is the id it shows as. */
+function swampGhast(x = 3441, id = N.GHAST) {
+  let form = -1;
+  const ghast = {
+    target: null,
+    getId: () => form === -1 ? id : form,
+    getNpcTransformationId: () => form,
+    setNpcTransformationId: (next) => { form = next; },
+    getLocation: () => new core.Location(x, 3345, 0),
+    getHitpoints: () => 45, getMaxHitpoints: () => 45, setHitpoints: noop,
+    isRegistered: () => true, isDyingFunction: () => false,
+    performGraphic: noop, performAnimation: noop, forceChat: noop, setPositionToFace: noop,
+    getCombat: () => ({ attack: (target) => { ghast.target = target; }, reset: noop, ticksSinceAttacked: () => Infinity }),
+  };
+  return ghast;
 }
 
 function interaction(eventName, clickType) {
@@ -377,7 +400,7 @@ test('mandatory source route reaches completion through the registered handlers'
   assert.equal(h.quest.getStage(p), 5);
   assert.equal(variant(h, N.DREZEL), 'starting-off-talking-to-drezel-again');
 
-  p.setLocation(new core.Location(3444, 3459, 0)); // opening from the north side enters the swamp
+  p.setLocation(new core.Location(3444, 3458, 0)); // opening from the north side enters the swamp
   emit(h, 'door:toggle', { objectId: O.GATE_72 });
   assert.equal(h.quest.getStage(p), 10);
   assert.equal(h.spawned.length, 0, 'entering the swamp does not summon Filliman');
@@ -412,7 +435,7 @@ test('mandatory source route reaches completion through the registered handlers'
   assert.equal(p.inventory.getAmount(JOURNAL), 1);
   emit(h, 'npc-dialogue:action', { npcId: N.FILLIMAN_TARLOCK, stepId: 'JPq1Gd', kind: 'message' });
   assert.equal(h.quest.getStage(p), 25, 'giving it is only the box (capture 541)');
-  line(N.FILLIMAN_TARLOCK, "It's all coming back to me now. It looks like I came to a violent and bitter end but that's not important now.").before();
+  line(N.FILLIMAN_TARLOCK, "It's all coming back to me now. It looks like I came to a violent and bitter end but that's not important now.").after();
   assert.equal(h.quest.getStage(p), 30, 'capture 549');
   assert.equal(p.inventory.getAmount(JOURNAL), 0);
   const papyrus = emit(h, 'npc-dialogue:action', { npcId: N.FILLIMAN_TARLOCK, stepId: 'WT-fQ8', kind: 'message' });
@@ -487,21 +510,20 @@ test('mandatory source route reaches completion through the registered handlers'
   assert.equal(p.inventory.getAmount(FILLED_POUCH), 3);
   assert.equal(h.quest.getStage(p), 90);
 
-  const ghast = { getLocation: () => new core.Location(3440, 3345, 0) };
+  const ghast = swampGhast(3440);
   itemOnNpcAction(h, { npcId: N.GHAST, itemId: FILLED_POUCH, target: ghast });
-  const firstVisible = h.spawned.at(-1);
-  assert.equal(firstVisible.getId(), N.GHAST_2);
+  assert.equal(ghast.getId(), N.GHAST_2);
   assert.equal(p.inventory.getAmount(FILLED_POUCH), 2);
-  death(h, firstVisible);
+  death(h, ghast);
   assert.equal(h.quest.getStage(p), 95);
 
-  h.clock.tick++;
+  h.clock.tick += 2;
   itemOnNpcAction(h, { npcId: N.GHAST, itemId: FILLED_POUCH, target: ghast });
-  death(h, h.spawned.at(-1));
+  death(h, ghast);
   assert.equal(h.quest.getStage(p), 100);
-  h.clock.tick++;
+  h.clock.tick += 2;
   itemOnNpcAction(h, { npcId: N.GHAST, itemId: FILLED_POUCH, target: ghast });
-  death(h, h.spawned.at(-1));
+  death(h, ghast);
   assert.equal(h.quest.getStage(p), 105);
   assert.equal(p.inventory.getAmount(EMPTY_POUCH), 1);
 
@@ -599,17 +621,13 @@ test('worn Morytania legs 4 block the food-rotting attack (Wiki)', () => {
   }
 });
 
-test('one invisible ghast keeps one visible copy through repeat attacks, death and logout', () => {
+test('a revealed ghast costs no second charge, counts one death and can be revealed again', () => {
   const player = makePlayer();
   const h = harness({ player });
   player.setLocation(new core.Location(3440, 3345, 0));
-  const ghast = {
-    getId: () => N.GHAST,
-    getLocation: () => new core.Location(3441, 3345, 0),
-  };
+  const ghast = swampGhast();
   player.localNpcs = [ghast];
   h.quest.setStage(player, 90);
-  const visibleGhasts = () => h.spawned.filter((npc) => npc.getId() === N.GHAST_2);
   const random = Math.random;
   try {
     Math.random = () => 0.9; // never ignored, never a miss
@@ -620,46 +638,30 @@ test('one invisible ghast keeps one visible copy through repeat attacks, death a
 
     h.clock.tick = 20;
     h.area.process(player);
-    assert.equal(visibleGhasts().length, 1);
-    const first = h.spawned.at(-1);
-
-    // The source stays in the player's local NPCs, so two more hits must reuse its one form.
-    assert.ok(player.localNpcs.includes(ghast));
+    assert.equal(ghast.getId(), N.GHAST_2);
     h.clock.tick = 60;
     h.area.process(player);
     h.clock.tick = 100;
     h.area.process(player);
-    assert.equal(visibleGhasts().length, 1, 'a revealed source does not spawn a second copy');
-    assert.equal(player.inventory.getAmount(I.SHRIMPS), 3, 'a pouch-revealed source does not rot food alongside melee combat');
+    assert.equal(player.inventory.getAmount(I.SHRIMPS), 3, 'a revealed ghast does not rot food alongside melee combat');
 
-    // Using the pouch on a source that is already visible costs nothing and adds no copy.
     player.inventory.adds(FILLED_POUCH, 1);
     h.clock.tick++;
     itemOnNpcAction(h, { npcId: N.GHAST, itemId: FILLED_POUCH, target: ghast });
-    assert.equal(visibleGhasts().length, 1);
     assert.equal(player.inventory.getAmount(FILLED_POUCH), 1, 'no charge is spent on a ghast already visible');
 
-    // The form dying counts once and frees the source to be revealed again.
-    death(h, first);
+    death(h, ghast);
     assert.equal(h.quest.getStage(player), 95);
-    death(h, first);
-    assert.equal(h.quest.getStage(player), 95, 'one form cannot count twice');
+    death(h, ghast);
+    assert.equal(h.quest.getStage(player), 95, 'one death cannot count twice');
 
     h.clock.tick++;
     itemOnNpcAction(h, { npcId: N.GHAST, itemId: FILLED_POUCH, target: ghast });
-    const second = h.spawned.at(-1);
-    assert.equal(second.getId(), N.GHAST_2);
-    assert.notEqual(second, first, 'a dead form is replaced, not reused');
+    assert.equal(ghast.getId(), N.GHAST_2);
     assert.equal(player.inventory.getAmount(FILLED_POUCH), 0);
 
-    // Logout removes the tracked form, so the next visit starts with nothing lingering.
     for (const handler of h.logouts) handler({ player });
-    assert.ok(h.removed.includes(second), 'logout removes the visible form it tracked');
-    player.inventory.adds(FILLED_POUCH, 1);
-    itemOnNpcAction(h, { npcId: N.GHAST, itemId: FILLED_POUCH, target: ghast });
-    const third = h.spawned.at(-1);
-    assert.equal(third.getId(), N.GHAST_2);
-    assert.notEqual(third, second);
+    assert.ok(!h.removed.includes(ghast), 'the ghast is the swamp\'s own: logging out leaves it there');
   } finally {
     Math.random = random;
   }
@@ -669,13 +671,10 @@ test('a filled druid pouch spends a charge to reveal an attacking ghast instead 
   const player = makePlayer();
   const h = harness({ player });
   player.setLocation(new core.Location(3440, 3345, 0));
-  const ghast = {
-    getId: () => N.GHAST,
-    getLocation: () => new core.Location(3441, 3345, 0),
-  };
+  const ghast = swampGhast();
   player.localNpcs = [ghast];
   h.quest.setStage(player, 90);
-  const visibleGhasts = () => h.spawned.filter((npc) => npc.getId() === N.GHAST_2);
+  const visible = () => ghast.getId() === N.GHAST_2;
   const random = Math.random;
   try {
     Math.random = () => 0.9; // never ignored, never a miss
@@ -691,41 +690,41 @@ test('a filled druid pouch spends a charge to reveal an attacking ghast instead 
     assert.equal(player.inventory.getAmount(I.SHRIMPS), 1, 'the protected food is not rotted');
     assert.equal(player.inventory.getAmount(I.ROTTEN_FOOD), 0);
     assert.equal(player.damage.length, 0, 'a revealed attacker deals no damage');
-    assert.equal(visibleGhasts().length, 1);
+    assert.ok(visible());
 
     // The revealed source keeps attacking through its one form: no second charge or copy.
     h.clock.tick = 60;
     h.area.process(player);
     assert.equal(player.inventory.getAmount(FILLED_POUCH), 2, 'no charge is spent on a ghast already visible');
     assert.equal(player.inventory.getAmount(I.SHRIMPS), 1);
-    assert.equal(visibleGhasts().length, 1);
+    assert.ok(visible());
 
     // No food either: the pouch still protects, spending the next charge on a fresh reveal.
-    death(h, h.spawned.at(-1));
+    death(h, ghast);
     player.inventory.deleteNumber(I.SHRIMPS, 1);
-    h.clock.tick = 100;
+    h.clock.tick = 110;
     h.area.process(player);
     assert.equal(player.inventory.getAmount(FILLED_POUCH), 1, 'the pouch spends a charge with no food to rot');
     assert.equal(player.damage.length, 0, 'no food does not mean damage while the pouch is charged');
-    assert.equal(visibleGhasts().length, 2, 'the dead form is replaced by a fresh reveal');
+    assert.ok(visible(), 'back from its death, it is revealed again');
 
     // The last charge goes the same way and leaves the empty pouch behind.
-    death(h, h.spawned.at(-1));
+    death(h, ghast);
     player.inventory.adds(I.SHRIMPS, 1);
-    h.clock.tick = 140;
+    h.clock.tick = 160;
     h.area.process(player);
     assert.equal(player.inventory.getAmount(FILLED_POUCH), 0);
     assert.equal(player.inventory.getAmount(EMPTY_POUCH), 1, 'the spent pouch becomes the empty pouch');
     assert.equal(player.inventory.getAmount(I.SHRIMPS), 1);
-    assert.equal(visibleGhasts().length, 3);
+    assert.ok(visible());
 
     // An empty pouch is no protection: the food rots again.
-    death(h, h.spawned.at(-1));
-    h.clock.tick = 180;
+    death(h, ghast);
+    h.clock.tick = 210;
     h.area.process(player);
     assert.equal(player.inventory.getAmount(I.SHRIMPS), 0, 'without a charged pouch the food rots');
     assert.equal(player.inventory.getAmount(I.ROTTEN_FOOD), 1);
-    assert.equal(visibleGhasts().length, 3, 'the empty pouch leaves the next attacker invisible');
+    assert.ok(!visible(), 'the empty pouch leaves the next attacker invisible');
   } finally {
     Math.random = random;
   }
@@ -920,36 +919,39 @@ test('pouch use is limited to one reveal per game tick across every invisible gh
   const h = harness(), p = h.player;
   h.quest.setStage(p, 90);
   p.inventory.adds(FILLED_POUCH, 3);
-  const ghast = x => ({getLocation: () => new core.Location(x, 3345, 0)});
-  itemOnNpcAction(h, {npcId: N.GHAST_3, itemId: FILLED_POUCH, target: ghast(3440)});
-  itemOnNpcAction(h, {npcId: N.GHAST_4, itemId: FILLED_POUCH, target: ghast(3441)});
-  assert.equal(h.spawned.length, 1);
+  const first = swampGhast(3440, N.GHAST_3), second = swampGhast(3441, N.GHAST_4);
+  itemOnNpcAction(h, {npcId: N.GHAST_3, itemId: FILLED_POUCH, target: first});
+  itemOnNpcAction(h, {npcId: N.GHAST_4, itemId: FILLED_POUCH, target: second});
+  assert.deepEqual([first.getId(), second.getId()], [N.GHAST_2, N.GHAST_4]);
   assert.equal(p.inventory.getAmount(FILLED_POUCH), 2);
-  assert.equal(h.spawned[0].target, p, 'a revealed ghast engages the player');
+  assert.ok(first.target === p, 'a revealed ghast engages the player');
   h.clock.tick++;
-  itemOnNpcAction(h, {npcId: N.GHAST_4, itemId: FILLED_POUCH, target: ghast(3441)});
-  assert.equal(h.spawned.length, 2);
+  itemOnNpcAction(h, {npcId: N.GHAST_4, itemId: FILLED_POUCH, target: second});
+  assert.equal(second.getId(), N.GHAST_2);
   assert.equal(p.inventory.getAmount(FILLED_POUCH), 1);
 });
 
-test('native revealed ghasts keep separate source tiles and a mobile combat target', () => {
+test('native revealed ghasts stay where they stood, can move and fight the player', () => {
   const h = harness({ nativeActors: true }), p = h.player;
   h.quest.setStage(p, 90);
   p.inventory.adds(FILLED_POUCH, 3);
+  const ghasts = [];
   try {
     for (const [index, id] of [N.GHAST, N.GHAST_3, N.GHAST_4].entries()) {
       h.clock.tick++;
-      const source = core.NPC.create(id, new core.Location(3440 + index, 3345, 0));
+      const source = core.PluginManager.spawnNpc({ id, x: 3440 + index, y: 3345, z: 0, wanderRadius: 8 });
+      ghasts.push(source);
       itemOnNpcAction(h, {npcId: id, itemId: FILLED_POUCH, target: source});
       // Capture NatureSpirit 1310-1312: the attackable form two ticks after the reveal.
       for (let step = 0; step < 3; step++) { core.World.processCycle++; core.TaskManager.process(); }
-      const visible = h.spawned.at(-1);
-      assert.equal(visible.getLocation().getX(), 3440 + index);
-      assert.ok(visible.getMovementCoordinator().getRadius() > 0, 'the real NPC is not pinned to its spawn');
-      assert.equal(visible.getCombat().getTarget(), p, 'normal NPC combat owns the revealed attack');
+      assert.equal(source.getId(), N.GHAST_2);
+      assert.equal(source.getLocation().getX(), 3440 + index);
+      assert.ok(source.getMovementCoordinator().getRadius() > 0, 'the real NPC is not pinned to its spawn');
+      assert.ok(source.getCombat().getTarget() === p, 'normal NPC combat owns the revealed attack');
     }
-    assert.equal(new Set(h.spawned.map(n => n.getLocation().getX())).size, 3);
+    assert.equal(h.spawned.length, 0, 'no second ghast');
   } finally {
+    for (const ghast of ghasts) core.PluginManager.removeNpc(ghast);
     for (const handler of h.logouts) handler({player: p});
   }
 });
@@ -1003,8 +1005,8 @@ test('native swamp attacks keep the original unattackable NPC_INFO until a pouch
   h.clock.tick = 100; h.area.process(player);
   for (let step = 0; step < 3; step++) { core.World.processCycle++; core.TaskManager.process(); }
   assert.equal(player.getInventory().getAmount(FILLED_POUCH), 0);
-  assert.ok(publish().includes(N.GHAST_2), 'automatic pouch protection does reveal the attackable form');
-  assert.ok(h.spawned[0].getCurrentDefinition(player).getActions().includes('Attack'));
+  assert.deepEqual(publish(), [N.GHAST_2], 'automatic pouch protection does reveal the attackable form');
+  assert.ok(source.getCurrentDefinition(player).getActions().includes('Attack'));
 });
 
 test('native early grotto clicks keep Filliman reachable, recover via the exit and preserve later entry', async t => {
@@ -1061,7 +1063,7 @@ test('native early grotto clicks keep Filliman reachable, recover via the exit a
   assert.ok(player.getLocation().y < 4000, 'before the swamp gate, Enter does not move underground');
   assert.deepEqual(publish(), [], 'no Filliman is granted before the required gate progression');
   const beforeGate = player.getLocation();
-  player.setLocation(new core.Location(3444, 3459, 0)); // opening from the north side enters the swamp
+  player.setLocation(new core.Location(3444, 3458, 0)); // opening from the north side enters the swamp
   emit(h, 'door:toggle', { objectId: O.GATE_72 });
   player.setLocation(beforeGate);
   assert.equal(h.quest.getStage(player), 10);
@@ -1132,6 +1134,13 @@ test('the swamp Area reports successful player entry independently of quest stag
 });
 
 
+test('the swamp Area ends at the River Salve: the Digsite is outside it, the gate and the grotto inside', () => {
+  const inside = (x, y) => harness().area.getBoundaries().some((box) => box.inside(new core.Location(x, y, 0)));
+  for (const [x, y] of [[3384, 3417], [3399, 3420], [3410, 3457], [3512, 3479]]) assert.equal(inside(x, y), false, `${x},${y}`);
+  for (const [x, y] of [[3401, 3420], [3443, 3457], [3440, 3336], [3590, 3310]]) assert.equal(inside(x, y), true, `${x},${y}`);
+});
+
+
 test('walking through an already-open swamp gate records entry without crediting exits or teleports (#2852)', () => {
   const cases = [
     { from: [3443, 3459], to: [3443, 3457], expected: 10, name: 'running south through the gate' },
@@ -1174,9 +1183,13 @@ test('the Mort Myre gate stays shut until Nature Spirit is started, with the not
   assert.equal(emit(h, 'door:toggle', { objectId: O.GATE_73 }).handled, false, 'a player inside can always leave');
   assert.deepEqual(p.messages, ['You skip gladly out of murky Mort Myre.']);
   h.quest.setStage(p, 5);
-  p.setLocation(new core.Location(3443, 3458, 0));
+  p.setLocation(new core.Location(3444, 3458, 0));
   p.messages.length = 0;
-  assert.equal(emit(h, 'door:toggle', { objectId: O.GATE_73 }).handled, false, 'started: it opens');
+  // Started: it opens, after the warning (nature-spirit-rsprox-parity.test.cjs; no warning screens in this harness).
+  const opened = [];
+  h.custom.set('door:open', [({ object }) => opened.push(object.getId())]);
+  assert.equal(emit(h, 'door:toggle', { objectId: O.GATE_73 }).handled, true);
+  assert.deepEqual(opened, [O.GATE_72]);
   assert.deepEqual(p.messages, ['You walk into the gloomy atmosphere of Mort Myre.']);
   assert.equal(h.quest.getStage(p), 10);
 });
@@ -1185,7 +1198,7 @@ test('every Mort Myre gate crossing has its line, after the quest too (rsprox 22
   const h = harness();
   const p = h.player;
   h.quest.setStage(p, 110);
-  p.setLocation(new core.Location(3443, 3458, 0));
+  p.setLocation(new core.Location(3444, 3458, 0));
   emit(h, 'door:toggle', { objectId: O.GATE_73 });
   assert.deepEqual(p.messages, ['You walk into the gloomy atmosphere of Mort Myre.']);
   p.setLocation(new core.Location(3443, 3457, 0));

@@ -461,7 +461,7 @@ function land(run) {
     npc, phase: 0, forced: "spear", last: null, second: false, specialCooldown: 0,
     crystals: [], laserCooldown: LASER.minCooldown, enragedSandIn: SAND.enragedEvery, grapple: null, echo,
     maxHitUntil: -1, triple: null, queued: null,
-    achievements: { onlyAllowedWeapons: true, ran: false, perfectFootwork: true },
+    achievements: { onlyAllowedWeapons: true, ran: false, perfectFootwork: true, saluted: new Set() },
   };
   // Capture: the fade clears and busy (12393) and the minimap come back on the landing tick; the
   // camera shakes on the next one (+7) on all three axes and is released four ticks later (+10).
@@ -722,6 +722,7 @@ function grabLanded({ hit }) {
 
 /** A slot clicked while he grapples: the item stays on, and the click is the player's answer. */
 function defend(event) {
+  if (event.replacement) return; // Wearing something else is not a click on the worn item (Wiki).
   const { Animation } = Shared.core();
   const run = require("./Run.Colosseum").runOf(event.player);
   const fight = run?.solFight;

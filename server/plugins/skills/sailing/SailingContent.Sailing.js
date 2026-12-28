@@ -11,6 +11,7 @@ const { Location } = require("../../../src/main/typescript/elvarg/game/model/Loc
 const { Task } = require("../../../src/main/typescript/elvarg/game/task/Task");
 const { TaskManager } = require("../../../src/main/typescript/elvarg/game/task/TaskManager");
 const { ChatType } = require("../../../src/main/typescript/elvarg/net/protocol/ClientProtocol");
+const { World } = require("../../../src/main/typescript/elvarg/game/World");
 const StaticShips = require("./StaticShips.Sailing");
 
 const VARBIT = {
@@ -86,6 +87,14 @@ const FACILITY_ROW_HOTSPOT0 = 3;
 function facilityRowSlot(hotspot, button) {
   return (FACILITY_ROW_HOTSPOT0 + hotspot) * FACILITY_ROW_BUTTONS + button;
 }
+/**
+ * What says that a player's hands go to something else, which ends the facility they work: { player, by = player,
+ * boat, hotspot }, `player` being the captain whose crewmate leaves that hotspot and `by` whoever takes it. A
+ * "sailing:hands-taken" is about the player alone and leaves the crew be.
+ */
+const HANDS_TAKEN_EVENTS = Object.freeze(["sailing:helm-taken", "sailing:hook-taken", "sailing:cannon-taken", "sailing:hands-taken"]);
+/** rsprox 948 tick 1800, attacking from the helm; video w-AbsPku-TM 309 s, opening the cargo hold at a trawling net. */
+const BUSY_AT_FACILITY = "You cannot do that while operating a boat facility.";
 const COMBAT_TAB_UID = (161 << 16) | 76;
 const OVERLAY_ATMOSPHERE_UID = (161 << 16) | 1;
 const FADE_OVERLAY_GROUP = 174;
@@ -233,13 +242,26 @@ function playSound(player, soundId, delay = 0) {
   player.getPacketSender().sendSoundEffect(soundId, 1, delay, 10);
 }
 
+/** How far from its tile an area sound is sent, as Sounds.playAreaSound does. */
+const AREA_SOUND_HEARD = 15;
+
+/** An area sound on a sea tile: heard at sea, so from the tile under a player on a deck. */
+function playSoundAtSea(soundId, x, y, radius, size) {
+  for (const player of World.getPlayers()) {
+    if (!player) continue;
+    const from = BoatManager.rootLocation(player);
+    if (from.getZ() !== 0 || Math.max(Math.abs(from.getX() - x), Math.abs(from.getY() - y)) > AREA_SOUND_HEARD) continue;
+    player.getPacketSender().sendAreaSound(soundId, x, y, 0, 1, 0, radius, size);
+  }
+}
+
 /** A line on the spam chat channel (105), as live sends sailing's repeated lines. */
 function spam(player, text) {
   player.getPacketSender().sendTypedMessage(ChatType.SPAM, text);
 }
 
 /**
- * Plays a loc animation on the boat's deck for the player and everyone who sees them. The locs
+ * Plays a loc animation on the boat's deck for the player and everyone who sees the boat. The locs
  * are the boat's own (its spec, built from its parts), not its type's tier-0 ones: an upgraded
  * mast, sail cloth or helm has its own loc id (rsprox local 1002399, rev 241: a rosewood raft
  * mast 59536 animates with the wooden mast's seqs), and the web client finds a deck loc's
@@ -264,9 +286,14 @@ function later(player, ticks, action) {
   })());
 }
 
-/** Plays a loc animation on one deck loc, for the player and everyone who sees them. */
+/** The player and everyone whose client has the boat, however far from the player they are. */
+function boatViewers(player, boat) {
+  return [player, ...BoatManager.viewersOf(boat).filter((other) => other !== player)];
+}
+
+/** Plays a loc animation on one deck loc, for the player and everyone who sees the boat. */
 function animateDeckLoc(player, boat, loc, animId) {
-  const viewers = [player, ...player.getLocalPlayers().filter((other) => other.getLocalPlayers().includes(player))];
+  const viewers = boatViewers(player, boat);
   const drawn = {
     getId: () => loc.id,
     getLocation: () => new Location(boat.deckBaseX + loc.x, boat.deckBaseY + loc.y, loc.level),
@@ -303,7 +330,7 @@ const SAIL_CLOTH_OPS = Object.freeze({ set: 0b10000, unset: 0b10, trim: 0b1 });
 function setSailClothOps(player, boat, set, trim = false) {
   const spec = BoatManager.getSpec(boat);
   if (!spec) return;
-  const viewers = [player, ...player.getLocalPlayers().filter((other) => other.getLocalPlayers().includes(player))];
+  const viewers = boatViewers(player, boat);
   for (const loc of spec.locs.filter(isSailCloth)) {
     const opFlags = set ? SAIL_CLOTH_OPS.set | (trim ? SAIL_CLOTH_OPS.trim : 0) : SAIL_CLOTH_OPS.unset;
     const changed = { ...loc, opFlags };
@@ -377,6 +404,8 @@ module.exports = {
   FACILITY_ROW_BUTTONS,
   FACILITY_ROW_HOTSPOT0,
   facilityRowSlot,
+  HANDS_TAKEN_EVENTS,
+  BUSY_AT_FACILITY,
   COMBAT_TAB_UID,
   SCRIPT_SIDEPANEL_INIT,
   SCRIPT_HELM_UPDATE,
@@ -396,10 +425,12 @@ module.exports = {
   setVarbit,
   getVarbit,
   playSound,
+  playSoundAtSea,
   spam,
   fade,
   animateDeckLocs,
   animateDeckLoc,
+  boatViewers,
   removeDeckNpc,
   later,
   isHelm,

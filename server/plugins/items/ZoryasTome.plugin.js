@@ -16,7 +16,7 @@
  * _special_impact (4430), caster spotanims _standard_spotanim (4433) / _spec_spotanim (4432), with
  * _female versions (4435 / 4434). The Wiki gives no projectile timings, so Sanguinesti's are reused (estimate).
  */
-const { restricted, plainAmount, takePlain, PRESET_TEXT } = require("./PoweredStaff");
+const { restricted, plainAmount, takePlain, PRESET_TEXT, refusesPlayer } = require("./PoweredStaff");
 
 const MAX_CHARGES = 20000;
 const ASTRAL_PER_CHARGE = 3;
@@ -36,6 +36,7 @@ const BUFF_DURATION_MS = 30000;
 const STANDARD = { ANIMATION: 15139, FEMALE_ANIMATION: 15146, START: 4433, FEMALE_START: 4435, PROJECTILE: 4427, END: 4429 };
 const SPECIAL = { ANIMATION: 15140, FEMALE_ANIMATION: 15147, START: 4432, FEMALE_START: 4434, PROJECTILE: 4428, END: 4430 };
 
+let api = null;
 let core = null;
 let TomeCombatMethod = null;
 const spells = new WeakMap();
@@ -106,6 +107,13 @@ function spellFor(player) {
 function useCharge(player) {
   const { Flag } = core;
   const tome = weaponOf(player);
+  // Content may spare the charge or give some back on top, as for every powered staff (PoweredStaff.js).
+  const consume = { player, itemId: tome.getId(), skip: false, extra: 0, magic: true };
+  api.emitCustomEvent("combat:consume-charge", consume);
+  if (consume.skip) {
+    if (consume.extra > 0) tome.setMetaValue(CHARGES_META_KEY, Math.min(MAX_CHARGES, chargesOf(tome) + consume.extra));
+    return;
+  }
   const left = chargesOf(tome) - 1;
   tome.setMetaValue(CHARGES_META_KEY, Math.max(0, left));
   if (left > 0) return;
@@ -133,15 +141,19 @@ function tomeMethod() {
   const { MagicCombatMethod, PendingHit } = core;
 
   TomeCombatMethod = new (class extends MagicCombatMethod {
-    canAttack(character) {
+    canAttack(character, target) {
       const player = character.getAsPlayer();
       if (!wieldsTome(player, true) || chargesOf(weaponOf(player)) <= 0) {
         player.sendMessage("Your Zorya's tome has no charges! You need to charge it with astral and nature runes.");
         player.getCombat().reset();
         return false;
       }
+      if (refusesPlayer(api, player, target, "Zorya's tome")) {
+        player.getCombat().reset();
+        return false;
+      }
+      // The special's energy or a buffed attack is spent here; the charge goes in finished(), once the hit is rolled.
       // Its built-in spell is the only one it casts, whatever is selected or autocast.
-      useCharge(player);
       startCast(player);
       player.getCombat().setCastSpell(spellFor(player));
       return true;
@@ -169,8 +181,12 @@ function tomeMethod() {
       return ATTACK_RANGE + (character.getFightType?.()?.getStyle?.() === FightStyle.DEFENSIVE ? LONGRANGE_EXTRA : 0);
     }
 
-    /** Keeps attacking: the tome casts on its own, unlike a single manual cast. */
+    /**
+     * The charge goes once the hit is rolled: the last one turns the tome into the uncharged one, which has no special.
+     * Keeps attacking: the tome casts on its own, unlike a single manual cast.
+     */
     finished(character) {
+      useCharge(character.getAsPlayer());
       const combat = character.getCombat();
       combat.setPreviousCast(spellFor(character.getAsPlayer()));
       combat.setCastSpell(null);
@@ -315,7 +331,8 @@ module.exports = {
   name: "ZoryasTome",
   description: "Adds Zorya's tome from the Fractured Archive: a powered tome charged with astral and nature runes, plus its Zorya's flow special attack.",
   members: true,
-  register(api) {
+  register(pluginApi) {
+    api = pluginApi;
     core = api.core;
     api.onItemAction("Zorya's tome", { Check: checkCharges, Charge: chargeOption, Uncharge: uncharge });
     api.onItemAction("Zorya's tome (uncharged)", { Charge: chargeOption });

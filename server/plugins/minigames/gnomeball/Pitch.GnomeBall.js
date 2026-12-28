@@ -38,6 +38,8 @@
  *   sounds 1574 and 518) and takes 1 damage.
  */
 
+const { settleAtShutdown } = require("../../quests/QuestShutdown");
+
 const BALLER_NAME = "Gnome baller";
 const WINGER_NAME = "Gnome winger";
 const GOAL_NAME = "Gnome goal";
@@ -463,6 +465,9 @@ function ballerTackle(player, ballers) {
 
 function createPitch() {
   class GnomeBallPitch extends core.Area {
+    /** The ballers try a tackle every few ticks. */
+    runsEveryTurnForBots() { return true; }
+
     process(mobile) {
       if (!mobile.isPlayer()) return;
       const player = mobile.getAsPlayer();
@@ -566,6 +571,8 @@ function attach(pluginApi) {
   api.onItemDropPolicy(dropPolicy);
   api.onPlayerLogout(endOnLogout);
   api.onPlayerDisconnect(endOnLogout);
+  // A game with the player's own ball ends, or the next login would take it for the referee's.
+  settleAtShutdown(api, (player) => { if (sessions.get(player)?.ownBall) endSession(player); });
   api.onPlayerDeath(endOnDeath);
   api.onPlayerLogin(login);
 }
